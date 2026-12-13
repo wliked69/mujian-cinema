@@ -243,7 +243,7 @@ public final class MainActivity extends ComponentActivity {
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setSafeBrowsingEnabled(true);
         settings.setGeolocationEnabled(false);
-        settings.setUserAgentString(settings.getUserAgentString() + " ScreenRoomAndroid/1.2.2");
+        settings.setUserAgentString(settings.getUserAgentString() + " ScreenRoomAndroid/" + BuildConfig.VERSION_NAME);
         installMobileBridge(webView);
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -509,6 +509,11 @@ public final class MainActivity extends ComponentActivity {
                     case "getPlayback" -> reply(reply, id, true, preferences.getBoolean("mobile_external", false) ? "external" : "internal");
                     case "settings" -> { showMobilePlaybackSettings(); reply(reply, id, true, "opened"); }
                     case "connectionSettings" -> { showConnectionSettings(); reply(reply, id, true, "opened"); }
+                    case "copyToken" -> {
+                        boolean copied = trustedPage() && hasWindowFocus()
+                                && TokenClipboard.copy(this, request.optString("token"));
+                        reply(reply, id, copied, copied ? "copied" : "未能写入系统剪贴板。");
+                    }
                     case "openVideo" -> {
                         if (!preferences.getBoolean("mobile_external", false)) throw new IllegalArgumentException("当前使用内置播放，请先在设置中选择手机外部播放器。");
                         // Send only the validated video URL and media type, without account credentials or headers.

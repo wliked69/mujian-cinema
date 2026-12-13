@@ -72,7 +72,7 @@ test('主题/播放器设置校验与主题文字对比色', () => {
 });
 
 test('网络配置和 Host 白名单只允许本机或当前机器已知地址', () => {
-  assert.deepEqual(networkSettings(), { port: 3210, allowLan: false, enableIpv6: false, enableDiscovery: true });
+  assert.deepEqual(networkSettings(), { port: 3210, allowLan: false, enableIpv6: false, enableDiscovery: true, allowLanTokens: false });
   for (const port of [0, 65536, 1.5, 'bad']) assert.throws(() => networkSettings({ port }), /端口/);
   const info = { addresses: ['192.168.1.20'], hostname: 'cinema-pc' };
   assert.equal(allowedHost('127.0.0.1:3210', false, info), true);
@@ -124,7 +124,7 @@ test('服务重启保留登录、偏好按账号隔离、管理员登录面板�
   assert.equal(JSON.stringify(disk.sessions).includes(cookie.split('=')[1]), false);
   assert.equal((await request('/api/admin/network', { port: 4321, allowLan: true })).status, 400);
   const saved = await (await request('/api/admin/network', { port: 4321, allowLan: true, confirmLan: true })).json();
-  assert.deepEqual(saved.saved, { port: 4321, allowLan: true, enableIpv6: false, enableDiscovery: true }); assert.equal(saved.running.allowLan, false); assert.equal(saved.restartRequired, true);
+  assert.deepEqual(saved.saved, { port: 4321, allowLan: true, enableIpv6: false, enableDiscovery: true, allowLanTokens: false }); assert.equal(saved.running.allowLan, false); assert.equal(saved.restartRequired, true);
   assert.equal(app.server.address().address, '127.0.0.1');
   await request('/api/admin/users', { username: 'viewer-settings', password: 'b' });
   const logged = await request('/api/auth/login', { username: 'viewer-settings', password: 'b', remember: false }, { Cookie: '' });
@@ -153,7 +153,12 @@ test('服务重启保留登录、偏好按账号隔离、管理员登录面板�
   const bearer = { Cookie: '', Authorization: `Bearer ${token.token}` };
   assert.equal((await request('/api/admin/logins', undefined, bearer)).status, 403);
   assert.equal((await request('/api/admin/network', undefined, bearer)).status, 403);
+  const pending = await (await request('/api/admin/network', { port: 4321, allowLan: true, allowLanTokens: true, confirmLanTokens: true })).json();
+  assert.equal(pending.saved.allowLanTokens, true);
+  assert.equal(pending.running.allowLanTokens, false);
+  assert.deepEqual(pending.tokenUrls, []);
   await stop(); base = await start();
+  assert.equal((await (await request('/api/admin/network')).json()).running.allowLanTokens, true);
   assert.equal(app.listenConfig.allowLan, true); assert.equal(app.listenConfig.port, 4321);
   assert.equal((await request('/api/library')).status, 200);
   await request('/api/auth/logout', {}); await stop(); base = await start();

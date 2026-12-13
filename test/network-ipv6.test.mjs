@@ -23,7 +23,7 @@ const interfaces = { test: [
 ] };
 
 test('IPv6 配置默认关闭、旧配置兼容，严格验证开关并保留旧客户端未传的开关', () => {
-  assert.deepEqual(networkSettings({ port: 3210, allowLan: false }), { port: 3210, allowLan: false, enableIpv6: false, enableDiscovery: true });
+  assert.deepEqual(networkSettings({ port: 3210, allowLan: false }), { port: 3210, allowLan: false, enableIpv6: false, enableDiscovery: true, allowLanTokens: false });
   assert.equal(networkSettings({ port: 3210 }, { enableIpv6: true }).enableIpv6, true);
   assert.equal(networkSettings({ enableIpv6: false }, { enableIpv6: true }).enableIpv6, false);
   for (const value of [null, 'true', 'false', 0, 1, [], {}]) assert.throws(() => networkSettings({ enableIpv6: value }), /IPv6/);

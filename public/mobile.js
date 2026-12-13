@@ -10,7 +10,7 @@ export function createNativeClient(bridge, { timeoutMs = 5000 } = {}) {
     } catch { /* Ignore unsolicited/malformed bridge data. */ }
   };
   return (type, payload = {}) => new Promise((resolve, reject) => {
-    if (!['getPlayback', 'settings', 'connectionSettings', 'openVideo'].includes(type)) return reject(new Error('不支持的 App 操作。'));
+    if (!['getPlayback', 'settings', 'connectionSettings', 'openVideo', 'copyToken'].includes(type)) return reject(new Error('不支持的 App 操作。'));
     const id = `m_${Date.now().toString(36)}_${(++sequence).toString(36)}`;
     const timer = setTimeout(() => { pending.delete(id); reject(new Error('App 未响应，请更新系统 WebView 或重开 App。')); }, timeoutMs);
     pending.set(id, { resolve, reject, timer });

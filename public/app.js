@@ -1,8 +1,9 @@
+import { setupTokenPanel } from './token-copy.js';
 import { setupBrowseNavigation } from './browse-navigation.js';
 import { createInfiniteList } from './infinite-list.js';
 import { applyTheme, cachedTheme } from './theme.js';
 import { DEFAULT_APPEARANCE, loadDeviceAppearance, saveDeviceAppearance } from './device-appearance.js?v=1.6.0-mobile';
-import { mobileAvailable, mobileRequest } from './mobile.js?v=1.6.0-home';
+import { mobileAvailable, mobileRequest } from './mobile.js?v=1.2.3-token';
 import { libraryChoices, resolveLibrary, scopedMovies, scopeSourceIds } from './library-scope.js?v=1.6.0-custom-libraries';
 import { isTelevision, selectedEpisode } from './episodes.js?v=1.6.0-episode-grid';
 const appVersion = navigator.userAgent.match(/ScreenRoomAndroid\/(\d+)\.(\d+)/);
@@ -36,6 +37,8 @@ const paths = {
   plug: '<path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-6 6v4m0-4a6 6 0 0 1-6-6V8"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/>',
   shield: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="m3 3 18 18M9 5.5A10 10 0 0 1 12 5c6.5 0 10 7 10 7a23 23 0 0 1-3 4M6 7a20 20 0 0 0-4 5s3.5 7 10 7a10 10 0 0 0 5-1.2M10 10a3 3 0 0 0 4 4"/>',
   copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
   play: '<path d="m8 4 13 8-13 8Z" fill="currentColor" stroke="none"/>',
   star: '<path d="m12 2 3.1 6.3L22 9.4l-5 4.8 1.2 6.8L12 17.8l-6.2 3.2L7 14.2 2 9.4l6.9-1.1Z"/>',
@@ -279,7 +282,7 @@ function selectTab(tab) {
 $('.settings-tabs').addEventListener('keydown', event => { if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const tabs = $$('[data-tab]'); let i = tabs.findIndex(t => t.getAttribute('aria-selected') === 'true'); i = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; selectTab(tabs[i].dataset.tab); tabs[i].focus(); });
 function renderSources() {
   $('#source-count').textContent = `${library.sources.length} / 10`;
-  $('#sources-list').innerHTML = library.sources.length ? library.sources.map(s => `<div class="source-item"><span data-icon="${s.type === 'local' ? 'server' : 'plug'}"></span><div class="source-description"><strong>${esc(s.name)}</strong><small>${esc(s.type === 'local' ? s.path : s.provider === 'tmdb' ? 'TMDB 资料服务 · 令牌已' + (s.hasToken ? '配置' : '留空') : s.url)}</small><small>${s.count} 部影片 · ${esc(dateLabel(s.lastSync))}</small>${s.lastError ? `<small class="source-error">${esc(s.lastError)}</small>` : ''}</div><div class="source-buttons"><button class="icon-button" data-edit-source="${esc(s.id)}" aria-label="编辑 ${esc(s.name)}" title="编辑">${icon('edit')}</button><button class="icon-button" data-sync-source="${esc(s.id)}" aria-label="同步 ${esc(s.name)}" title="扫描或同步">${icon('refresh')}</button><button class="icon-button" data-delete-source="${esc(s.id)}" aria-label="移除 ${esc(s.name)}" title="移除来源">${icon('trash')}</button></div></div>`).join('') : '<p class="sources-empty">还没有连接来源。添加文件夹后，即可开始构建你的私人电影库。</p>';
+  $('#sources-list').innerHTML = library.sources.length ? library.sources.map(s => `<div class="source-item"><span data-icon="${s.type === 'local' ? 'server' : 'plug'}"></span><div class="source-description"><strong>${esc(s.name)}</strong><small>${esc(s.type === 'local' ? s.path : s.provider === 'tmdb' ? 'TMDB 资料服务 · 令牌已' + (s.hasToken ? '配置' : '留空') : s.url)}</small><small>${s.count} 部影片 · ${esc(dateLabel(s.lastSync))}</small>${s.type === 'local' ? `<button type="button" class="text-button rescan-source" data-full-scan="${esc(s.id)}" title="忽略缓存，重新读取这个来源的全部视频">全量重扫</button>` : ''}${s.lastError ? `<small class="source-error">${esc(s.lastError)}</small>` : ''}</div><div class="source-buttons"><button class="icon-button" data-edit-source="${esc(s.id)}" aria-label="编辑 ${esc(s.name)}" title="编辑">${icon('edit')}</button><button class="icon-button" data-sync-source="${esc(s.id)}" aria-label="同步 ${esc(s.name)}" title="${s.type === 'local' ? '增量扫描' : '同步来源'}">${icon('refresh')}</button><button class="icon-button" data-delete-source="${esc(s.id)}" aria-label="移除 ${esc(s.name)}" title="移除来源">${icon('trash')}</button></div></div>`).join('') : '<p class="sources-empty">还没有连接来源。添加文件夹后，即可开始构建你的私人电影库。</p>';
   icons($('#sources-list'));
 }
 function providerChanged() {
@@ -323,14 +326,14 @@ for (const form of [$('#nas-form'), $('#api-form')]) form.addEventListener('subm
   } catch (error) { $('#settings-error').textContent = error.message; $('#settings-error').hidden = false; }
   finally { buttons.forEach(b => { b.disabled = false; }); }
 });
-async function beginSync(sourceId) {
+async function beginSync(sourceId, fullScan = false) {
   if (!library.sources.length) { openSettings(); return; }
-  try { const job = await api('/api/sync', sourceId ? { sourceId } : {}); renderJob(job); $('#sync-button').classList.add('spin'); toast('已开始扫描，可继续浏览片库'); pollJob(); }
+  try { const job = await api('/api/sync', sourceId ? { sourceId, fullScan } : {}); renderJob(job); $('#sync-button').classList.add('spin'); toast('已开始扫描，可继续浏览片库'); pollJob(); }
   catch (error) { toast(error.message); }
 }
 function renderJob(job) {
   const panel = $('#job-panel'); panel.hidden = job.status === 'idle';
-  panel.innerHTML = `<strong>${esc(job.message)}</strong>${job.status === 'running' ? `<p>已找到 ${job.found} 部影片 · 已检查 ${job.folders} 个文件夹</p><div class="job-anim"></div>` : ''}${(job.warnings || []).map(w => `<p>${esc(w)}</p>`).join('')}`;
+  panel.innerHTML = `<strong>${esc(job.message)}</strong>${job.status === 'running' ? `<p>已找到 ${job.found} 个视频 · 已检查 ${job.folders} 个文件夹${job.skipped || job.probed ? ` · 已跳过 ${job.skipped} 个，检测 ${job.probed} 个` : ''}</p><div class="job-anim"></div>` : ''}${(job.warnings || []).map(w => `<p>${esc(w)}</p>`).join('')}`;
 }
 async function pollJob() {
   clearTimeout(jobTimer); if (pollInFlight) return; pollInFlight = true;
@@ -479,6 +482,10 @@ document.addEventListener('click', async event => {
   if (el.dataset.favorite) { await favorite(el.dataset.favorite); return; }
   if (el.dataset.tab) { selectTab(el.dataset.tab); return; }
   if (el.dataset.editSource) { editSource(el.dataset.editSource); return; }
+  if (el.dataset.fullScan) {
+    if (confirm('将重新读取此来源的所有视频和资料，可能需要较长时间。仅添加新影片时，使用普通扫描即可。继续吗？')) await beginSync(el.dataset.fullScan, true);
+    return;
+  }
   if (el.dataset.syncSource) { await beginSync(el.dataset.syncSource); return; }
   if (el.dataset.deleteSource) {
     const s = library.sources.find(s => s.id === el.dataset.deleteSource);
@@ -522,6 +529,7 @@ $('#retry').addEventListener('click', load);
 document.addEventListener('keydown', event => { if (event.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { event.preventDefault(); $('#search').focus(); } });
 for (const dialog of $$('dialog')) dialog.addEventListener('click', event => { if (event.target !== dialog) return; const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); });
 function showAuth(setup) {
+  tokenPanel.clear();
   browseNavigation.discard();
   movieList.render([], null);
   actorList.render([], null);
@@ -648,22 +656,22 @@ async function refreshTokens() {
   const result = await api('/api/admin/tokens');
   $('#tokens-list').innerHTML = result.tokens.filter(t => !t.revoked).map(t => `<div class="token-row"><div><strong>${esc(t.name)}</strong><small>${esc(t.prefix)}… · ${t.scope === 'write' ? '完整资料写入' : t.scope === 'classify' ? 'AI 分类专用' : '只读'} · 到期 ${esc(dateLabel(t.expiresAt))}</small></div><button class="text-button" data-revoke-token="${esc(t.id)}">撤销</button></div>`).join('');
 }
+const tokenPanel = setupTokenPanel({
+  panel: $('#new-token-panel'), dialog: $('#preferences-dialog'), icon,
+  nativeCopy: mobileAvailable() ? token => mobileRequest('copyToken', { token }) : null,
+});
 $('#token-form').addEventListener('submit', async event => {
   event.preventDefault(); $('#admin-error').hidden = true;
   const button = event.target.querySelector('[type=submit]'); button.disabled = true;
-  try { const result = await api('/api/admin/tokens', Object.fromEntries(new FormData(event.target))); $('#new-token').value = result.token; $('#new-token-panel').hidden = false; event.target.reset(); await refreshTokens(); }
+  try { const result = await api('/api/admin/tokens', Object.fromEntries(new FormData(event.target))); tokenPanel.show(result.token, result.id); event.target.reset(); await refreshTokens(); }
   catch (error) { adminError(error); } finally { button.disabled = false; }
 });
-function clearToken() { $('#new-token').value = ''; $('#new-token-panel').hidden = true; }
-$('#hide-token').addEventListener('click', clearToken);
-$('#preferences-dialog').addEventListener('close', clearToken);
-$('#copy-token').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#new-token').value); toast('令牌已复制，请勿粘贴到公开聊天或代码库'); } catch { toast('无法访问剪贴板，请选择并手动复制令牌'); } });
 $('#load-diagnostics').addEventListener('click', async () => { try { $('#diagnostics-output').textContent = JSON.stringify(await api('/api/admin/diagnostics'), null, 2); $('#diagnostics-output').hidden = false; } catch (error) { adminError(error); } });
 $('#load-audit').addEventListener('click', async () => { try { $('#diagnostics-output').textContent = JSON.stringify(await api('/api/admin/audit'), null, 2); $('#diagnostics-output').hidden = false; } catch (error) { adminError(error); } });
 document.addEventListener('click', async event => {
   const el = event.target.closest('button'); if (!el) return;
   if (el.dataset.editUser) { const u = adminUsers.find(u => u.id === el.dataset.editUser); if (!u) return; const f = $('#user-form'); f.elements.id.value = u.id; f.elements.username.value = u.username; f.elements.username.disabled = true; f.elements.displayName.value = u.displayName; f.elements.role.value = u.role; f.elements.enabled.value = String(u.enabled); f.elements.password.value = ''; f.elements.password.required = false; $('#user-form-title').textContent = `编辑用户：${u.displayName}`; $('#user-password-label').textContent = '重置密码（留空则不修改）'; $('#cancel-user-edit').hidden = false; paintUserAccess(u.libraryAccess); f.elements.displayName.focus(); }
-  if (el.dataset.revokeToken) { try { await api(`/api/admin/tokens/${el.dataset.revokeToken}`, {}, 'DELETE'); await refreshTokens(); toast('调试令牌已撤销'); } catch (error) { adminError(error); } }
+  if (el.dataset.revokeToken) { try { await api(`/api/admin/tokens/${el.dataset.revokeToken}`, {}, 'DELETE'); tokenPanel.revoked(el.dataset.revokeToken); await refreshTokens(); toast('调试令牌已撤销'); } catch (error) { adminError(error); } }
 });
 function startHeartbeat() {
   clearInterval(heartbeatTimer);
@@ -674,6 +682,7 @@ const settingsLabels = { playback: '播放器设置', appearance: '外观与主�
 async function selectSettingsPanel(panel) {
   if (!settingsLabels[panel]) panel = 'playback';
   if (['libraries', 'sources', 'backup', 'users', 'logins', 'network', 'debug'].includes(panel) && !isAdmin()) { toast('该页面需要管理员账号'); panel = 'playback'; }
+  if (panel !== 'debug') tokenPanel.mask();
   activeSettingsPanel = panel;
   const personal = ['playback', 'appearance'].includes(panel);
   $('#preferences-form').hidden = !personal;
@@ -810,6 +819,21 @@ function renderNetwork(data) {
   $('#shutdown-unavailable').hidden = data.canShutdown === true;
   const form = $('#network-form'); form.elements.port.value = data.saved.port; form.elements.allowLan.checked = data.saved.allowLan; form.elements.enableIpv6.checked = !!data.saved.enableIpv6;
   form.elements.enableDiscovery.checked = data.saved.enableDiscovery !== false;
+  form.elements.allowLanTokens.checked = !!data.saved.allowLanTokens;
+  form.elements.confirmLanTokens.checked = false;
+  const tokenUrls = data.tokenUrls || [];
+  $('#network-token-note').textContent = data.running.allowLanTokens
+    ? tokenUrls.length ? '当前已允许内网直连。请在 MCP / 调试客户端任选下方一个可达地址，HTTP 不加密。'
+      : '已允许内网直连，但当前未找到私有 IPv4 或 IPv6 ULA 地址。'
+    : data.saved.allowLanTokens ? '已保存，重启服务开启局域网监听后生效。'
+    : '当前仅限本机。需先允许局域网访问；局域网已运行时，单独更改此项保存即生效。';
+  const addresses = $('#network-token-urls');
+  addresses.hidden = !tokenUrls.length;
+  addresses.replaceChildren(...tokenUrls.map(url => {
+    const code = document.createElement('code');
+    code.textContent = 'SCREENROOM_URL=' + url;
+    return code;
+  }));
   form.elements.confirmLan.checked = false; form.elements.confirmIpv6.checked = false;
   $('#network-status').innerHTML = metrics([['当前端口', data.running.port], ['当前访问范围', data.running.allowLan ? '网络可访问' : '仅本机'], ['当前协议', data.running.enableIpv6 ? 'IPv4 + IPv6' : '仅 IPv4'], ['配置状态', data.restartRequired ? '重启后生效' : '已生效']]);
   $('#network-urls').innerHTML = data.urls.map(url => `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(url)}</a>`).join('');
@@ -826,20 +850,28 @@ async function loadNetworkSettings() { if (!isAdmin()) return; try { renderNetwo
 function updateLanConfirmation() {
   const form = $('#network-form'); const required = form.elements.allowLan.checked && !networkState?.saved.allowLan;
   $('#network-confirm-label').hidden = !required; form.elements.confirmLan.required = required;
+  form.elements.allowLanTokens.disabled = !form.elements.allowLan.checked;
+  if (form.elements.allowLanTokens.disabled) form.elements.allowLanTokens.checked = false;
+  const tokenRequired = form.elements.allowLanTokens.checked && !networkState?.saved.allowLanTokens;
+  $('#network-token-confirm-label').hidden = !tokenRequired;
+  form.elements.confirmLanTokens.required = tokenRequired;
+  if (!tokenRequired) form.elements.confirmLanTokens.checked = false;
   const ipv6Required = form.elements.allowLan.checked && form.elements.enableIpv6.checked && !(networkState?.saved.allowLan && networkState?.saved.enableIpv6);
   $('#network-ipv6-confirm-label').hidden = !ipv6Required; form.elements.confirmIpv6.required = ipv6Required;
   if (!required) form.elements.confirmLan.checked = false;
   if (!ipv6Required) form.elements.confirmIpv6.checked = false;
 }
 $('#network-form [name=allowLan]').addEventListener('change', updateLanConfirmation);
+$('#network-form [name=allowLanTokens]').addEventListener('change', updateLanConfirmation);
 $('#network-form [name=enableIpv6]').addEventListener('change', updateLanConfirmation);
 $('#network-form').addEventListener('submit', async event => {
   event.preventDefault(); $('#admin-error').hidden = true;
   const form = event.target, button = form.querySelector('[type=submit]'); button.disabled = true;
   try {
     const data = await api('/api/admin/network', { port: Number(form.elements.port.value), allowLan: form.elements.allowLan.checked, enableIpv6: form.elements.enableIpv6.checked,
+      allowLanTokens: form.elements.allowLanTokens.checked, confirmLanTokens: form.elements.confirmLanTokens.checked,
       enableDiscovery: form.elements.enableDiscovery.checked, confirmLan: form.elements.confirmLan.checked, confirmIpv6: form.elements.confirmIpv6.checked });
-    renderNetwork(data); $('#network-message').textContent = data.message; $('#network-message').hidden = false; toast('服务配置已保存，手动重启后生效');
+    renderNetwork(data); $('#network-message').textContent = data.message; $('#network-message').hidden = false; toast(data.restartRequired ? '服务配置已保存，请手动重启' : '网络设置已生效');
   } catch (error) { adminError(error); } finally { button.disabled = false; }
 });
 function toggleShutdownConfirmation(open) {

@@ -64,3 +64,18 @@ body[data-library-picker] .content-layout { grid-template-columns: minmax(0, 1fr
 .detail-dialog, .player-dialog { overscroll-behavior: contain; }
 html:has(#detail-dialog[open], #player-dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 body:has(dialog[open]) #back-to-top { display: none; }
+
+/* The copy buffer must stay focusable inside the settings dialog. */
+.token-copy-buffer {
+  position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0;
+  opacity: 0; pointer-events: none; font-size: 16px; user-select: text;
+}
+.token-field { display: flex; gap: 8px; align-items: center; margin: 12px 0; }
+.token-field #new-token { flex: 1; min-width: 0; height: 44px; margin: 0; font-size: 16px; user-select: text; }
+.token-field #toggle-token { flex: none; width: 44px; height: 44px; color: var(--text); }
+.token-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.token-actions button { min-height: 42px; }
+.token-actions #hide-token { font-size: 12px; margin: 0 4px; }
+#token-copy-status:not(:empty) { margin-top: 10px; color: var(--text); font-size: 13px; line-height: 1.6; }
+.source-description .rescan-source { margin-top: 5px; padding: 4px 0; font-size: 12px; }
+#network-token-urls code{overflow-wrap:anywhere;user-select:all}

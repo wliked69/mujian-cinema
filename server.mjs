@@ -16,7 +16,7 @@ import { preserveGenres, setGenres, genrePlan, upgradeGenres } from './lib/genre
 import { preferences } from './lib/preferences.mjs';
 import { editableFacts } from './lib/facts.mjs';
 import { addComment, publicComment } from './lib/comments.mjs';
-import { networkSettings, isLoopback, allowedHost, accessUrls, startListening, closeListeners } from './lib/network.mjs';
+import { networkSettings, isLoopback, isPrivateLanAddress, tokenAccessAllowed, allowedHost, accessUrls, startListening, closeListeners } from './lib/network.mjs';
 import { startDiscovery } from './lib/discovery.mjs';
 import { createPlaybackTickets } from './lib/playback-tickets.mjs';
 import { sendMovieBackup } from './lib/movie-backup.mjs';
@@ -67,6 +67,9 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
   const discovery = { status: 'disabled', error: '', port: 43210, close: async () => {} };
   state.network = networkSettings(state.network);
   const listenConfig = { ...state.network, ...(portOverride ? { port: networkSettings({ port: portOverride }).port } : {}) };
+  // Changing token policy does not need to rebind a running LAN listener.
+  let lanTokensEnabled = listenConfig.allowLanTokens;
+  let savingNetwork = false;
   let authSaveTimer = null;
   function scheduleAuthSave() {
     if (authSaveTimer) return;
@@ -85,16 +88,22 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     for await (const chunk of req) { text += chunk; if (Buffer.byteLength(text) > 1_000_000) throw new Error('请求过大。'); }
     try { return JSON.parse(text || '{}'); } catch { throw new Error('请求不是有效 JSON。'); }
   }
-  async function sync(sources) {
+  async function sync(sources, fullScan) {
     job = { status: 'running', found: 0, folders: 0, warnings: [], message: '正在连接片库…', startedAt: Date.now() };
-    let failures = 0, imported = 0;
+    let failures = 0, imported = 0, skipped = 0, probed = 0;
     for (const source of sources) {
-      job.sourceName = source.name; job.message = `正在${source.type === 'local' ? '扫描' : '同步'}「${source.name}」…`;
+      job.sourceName = source.name;
+      const local = source.type === 'local';
+      job.message = `正在${local ? (fullScan ? '全量重扫' : '增量扫描') : '同步'}「${source.name}」…`;
       try {
-        const result = source.type === 'local' ? await scanDirectory(source, p => Object.assign(job, p)) : await fetchSource(source, fetcher);
-        // A rescan updates paths and sidecars without discarding a user-confirmed TMDB match.
         const old = new Map(state.movies.filter(m => m.sourceId === source.id).map(m => [m.id, m]));
+        const result = local ? await scanDirectory(source, p => {
+          Object.assign(job, p, { skipped: skipped + p.skipped, probed: probed + p.probed });
+        }, { previous: old, fullScan }) : await fetchSource(source, fetcher);
+        if (local) { skipped += result.stats.skipped; probed += result.stats.probed; }
+        // A rescan updates paths and sidecars without discarding a user-confirmed TMDB match.
         for (const movie of result.movies) {
+          if (movie === old.get(movie.id)) continue;
           let previous = old.get(movie.id) || movie.episodes?.map(e => old.get(e.id)).find(Boolean);
           if (!old.has(movie.id) && movie.episodes?.length) {
             const manual = movie.episodes.map(e => old.get(e.id)?.manualGenres).filter(Array.isArray);
@@ -127,15 +136,16 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     }
     state.updatedAt = new Date().toISOString();
     await store.save();
-    job = { ...job, status: failures === sources.length ? 'error' : 'done', found: imported, finishedAt: Date.now(),
-      message: failures === sources.length ? '同步失败，原有片库未改动' : `已更新 ${imported} 部影片${failures ? `，${failures} 个来源失败` : ''}` };
+    const scanSummary = skipped || probed ? ` · 跳过 ${skipped} 个未变视频，检测 ${probed} 个视频` : '';
+    job = { ...job, status: failures === sources.length ? 'error' : 'done', found: imported, skipped, probed, finishedAt: Date.now(),
+      message: failures === sources.length ? '同步失败，原有片库未改动' : `已更新 ${imported} 部影片${scanSummary}${failures ? `，${failures} 个来源失败` : ''}` };
   }
-  function startSync(sources) {
+  function startSync(sources, fullScan = false) {
     if (closing) throw new Error('网站正在关闭，不能开始扫描。');
     if (relocating) throw new Error('片库目录正在迁移，请稍后扫描。');
     if (job.status === 'running') throw new Error('已有扫描正在进行，请等待完成。');
     if (!sources.length) throw new Error('请先添加 NAS 文件夹或 API 来源。');
-    syncTask = sync(sources).catch(error => { job = { ...job, status: 'error', message: `保存失败：${error.message}` }; });
+    syncTask = sync(sources, fullScan).catch(error => { job = { ...job, status: 'error', message: `保存失败：${error.message}` }; });
   }
   async function sendFile(req, res, filename, media = false) {
     const stat = await fs.stat(filename);
@@ -185,6 +195,11 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
       if (!['GET', 'HEAD'].includes(req.method)) {
         if ((!req.headers.authorization && req.headers['x-cinema-client'] !== 'local') || (req.headers.origin && req.headers.origin !== url.origin)) return json(res, 403, { error: '拒绝跨站请求。' });
       }
+      if (/^Bearer /i.test(req.headers.authorization || '') && !tokenAccessAllowed(req, lanTokensEnabled)) {
+        return json(res, 403, { error: lanTokensEnabled
+          ? 'AI 令牌仅支持服务器本机或私有 IPv4 / IPv6 ULA 地址直连，不支持公网或代理。'
+          : 'AI 令牌当前仅限本机。请在「设置 → 服务与网络」开启局域网访问和「允许局域网 AI 令牌访问」，并确认网络设置已生效。' });
+      }
       const actor = auth.actor(req, res);
       if (auth.consumeDirty()) scheduleAuthSave();
       if (req.method === 'GET' && pathname === '/api/auth/me') return actor?.token ? json(res, 403, { error: '令牌不能用于浏览器账号登录。' }) : json(res, 200, { needsSetup: state.users.length === 0, user: actor ? safeUser(actor.user) : null });
@@ -214,7 +229,6 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         const requiresAdmin = pathname.startsWith('/api/admin/') || pathname === '/api/sources' || pathname.startsWith('/api/sources/') || pathname === '/api/sync' || /\/(match|enrich|file|genres|facts)$/.test(pathname) || pathname === '/api/movies/genres/batch' || pathname === '/api/openapi.json';
         if (requiresAdmin && actor.user.role !== 'admin') return json(res, 403, { error: '此操作需要管理员权限。' });
         if (actor.token) {
-          if (!isLoopback(req.socket.remoteAddress)) return json(res, 403, { error: '调试令牌仅允许从服务器本机调用。' });
           const allowedRead = actor.token.scope === 'classify'
             ? req.method === 'GET' && ['/api/library', '/api/job', '/api/openapi.json'].includes(pathname)
             : req.method === 'GET' && ['/api/library', '/api/job', '/api/admin/diagnostics', '/api/admin/audit', '/api/openapi.json'].includes(pathname) || req.method === 'POST' && /^\/api\/movies\/[^/]+\/match$/.test(pathname);
@@ -267,9 +281,11 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         auth.audit(user, 'session.revoke', 'ok', revokeSession[1]); await store.save(); return json(res, 200, { ok: true });
       }
       const networkInfo = () => {
-        const running = { port: server.address()?.port || listenConfig.port, allowLan: listenConfig.allowLan, enableIpv6: ipv6Server.listening, enableDiscovery: listenConfig.enableDiscovery };
+        const running = { port: server.address()?.port || listenConfig.port, allowLan: listenConfig.allowLan, allowLanTokens: lanTokensEnabled, enableIpv6: ipv6Server.listening, enableDiscovery: listenConfig.enableDiscovery };
+        const urls = accessUrls(running);
+        const tokenUrls = lanTokensEnabled ? urls.filter(address => isPrivateLanAddress(new URL(address).hostname)) : [];
         return { saved: state.network, running, discovery: { status: discovery.status, error: discovery.error, port: discovery.port }, portOverride: !!portOverride, restartRequired: running.port !== state.network.port || running.allowLan !== state.network.allowLan || running.enableIpv6 !== state.network.enableIpv6 || running.enableDiscovery !== state.network.enableDiscovery,
-          urls: accessUrls(running), canShutdown };
+          urls, tokenUrls, canShutdown };
       };
       if (req.method === 'GET' && pathname === '/api/admin/network') return json(res, 200, networkInfo());
       if (pathname === '/api/admin/shutdown') {
@@ -305,12 +321,31 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         return;
       }
       if (req.method === 'POST' && pathname === '/api/admin/network') {
-        const input = await body(req), updated = networkSettings(input, state.network);
+        const input = await body(req);
+        if (savingNetwork) return json(res, 409, { error: '正在保存网络设置，请稍后重试。' });
+        const updated = networkSettings(input, state.network);
         if (updated.allowLan && !state.network.allowLan && input.confirmLan !== true) throw new Error('请确认已了解局域网开放范围与 HTTP 登录风险。');
         if (updated.allowLan && updated.enableIpv6 && !(state.network.allowLan && state.network.enableIpv6) && input.confirmIpv6 !== true)
           throw new Error('请确认 IPv6 网络监听可能包含公网地址；HTTP 不加密，且本程序不会修改防火墙。');
-        state.network = updated; auth.audit(user, 'network.save'); await store.save();
-        return json(res, 200, { ...networkInfo(), message: '已保存。停止并重新启动服务后生效；不会自动修改防火墙。' });
+        if (updated.allowLanTokens && !state.network.allowLanTokens) {
+          if (!tokenAccessAllowed(req, true)) return json(res, 403, { error: '请从服务器本机或可信内网直连后开启 AI 令牌访问。' });
+          if (input.confirmLanTokens !== true) throw new Error('请确认仅在可信局域网内通过 HTTP 使用 AI 令牌。');
+        }
+        const previous = state.network;
+        savingNetwork = true;
+        try {
+          state.network = updated;
+          auth.audit(user, 'network.save');
+          await store.save();
+          lanTokensEnabled = listenConfig.allowLan && updated.allowLanTokens;
+        } catch (error) {
+          state.network = previous;
+          throw error;
+        } finally { savingNetwork = false; }
+        const info = networkInfo();
+        return json(res, 200, { ...info, message: info.restartRequired
+          ? '配置已保存。请在管理面板重启服务以应用监听或搜索设置；不会自动修改防火墙。'
+          : '网络设置已保存并生效。' });
       }
       if (req.method === 'GET' && pathname === '/api/preferences') return json(res, 200, preferences({}, profile.preferences));
       if (req.method === 'POST' && pathname === '/api/preferences') {
@@ -352,7 +387,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         token.revoked = true; auth.audit(user, 'token.revoke', 'ok', token.id); await store.save(); return json(res, 200, { ok: true });
       }
       if (req.method === 'GET' && pathname === '/api/openapi.json') return json(res, 200, { ...openapi, servers: [{ url: url.origin }] });
-      if (req.method === 'GET' && pathname === '/api/admin/diagnostics') return json(res, 200, { app: 'screen-room', version: '1.6.1', node: process.version, platform: process.platform, uptime: Math.round(process.uptime()),
+      if (req.method === 'GET' && pathname === '/api/admin/diagnostics') return json(res, 200, { app: 'screen-room', version: '1.6.2', node: process.version, platform: process.platform, uptime: Math.round(process.uptime()),
         users: state.users.length, sources: state.sources.length, movies: state.movies.length, job: { status: job.status, found: job.found, folders: job.folders }, updatedAt: state.updatedAt, externalCredentials: { tmdbConfigured: state.sources.some(s => s.provider === 'tmdb' && !!s.token) },
         capabilities: ['nas-scan', 'nfo', 'range-streaming', 'tmdb-match', 'roles', 'scoped-debug-token', 'manual-genres', 'windows-external-player', 'unified-settings', 'full-site-theme', 'random-nine', 'ai-classification', 'metadata-facets', 'local-comments', 'random-page', 'duration-probe', 'actor-gallery', 'tv-episodes', 'release-date', 'ipv6-dual-stack', 'lan-discovery', 'mobile-playback-ticket'], transcoding: false });
       if (req.method === 'GET' && pathname === '/api/admin/audit') return json(res, 200, { events: state.audit.slice(-100).reverse() });
@@ -460,7 +495,8 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         await store.save(); return json(res, 200, { ok: true });
       }
       if (req.method === 'POST' && pathname === '/api/sync') {
-        const input = await body(req); startSync(input.sourceId ? state.sources.filter(s => s.id === input.sourceId) : state.sources);
+        const input = await body(req);
+        startSync(input.sourceId ? state.sources.filter(s => s.id === input.sourceId) : state.sources, input.fullScan === true);
         return json(res, 202, job);
       }
       const favorite = pathname.match(/^\/api\/movies\/([^/]+)\/favorite$/);
