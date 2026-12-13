@@ -67,7 +67,7 @@ test('根地址默认九宫格，首页重新抽取而详情不改抽取结果',
  assert.doesNotMatch(app, /toast\(result.message\)|function renderHero/);
 });
 
-test('详情演员复用主片库演员筛选，提供独立入口搜索并保留影片分页', async () => {
+test('详情演员复用主片库演员筛选，提供独立入口搜索并支持连续下滑', async () => {
  const html = await fs.readFile(new URL('../public/index.html', import.meta.url), 'utf8');
  const app = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf8');
  assert.match(html, /id="actor-film-search"[^>]*type="search"/);
@@ -75,7 +75,10 @@ test('详情演员复用主片库演员筛选，提供独立入口搜索并保�
  assert.match(app, /if \(el\.dataset\.actor\) \{ openActorPage\(el\.dataset\.actor\)/);
  assert.match(app, /function openActorPage\(name\) \{[\s\S]*?resetFilters\(\);\s+actorFilter = name; view = 'all';\s+openLibraryPage\(\);/);
  assert.match(app, /\$\('#actor-film-search'\)\.addEventListener\('input', event => \{\s*\$\('#search'\)\.value = event\.target\.value;/);
- assert.match(app, /filtered\.slice\(0, pageSize\)/);
+ assert.match(app, /movieList\.render\([^\n]*filtered, listKey\)/);
+ assert.match(app, /actorList\.render\(found,/);
+ assert.match(html, /id="movie-tail"/);
+ assert.match(html, /id="actor-tail"/);
 });
 
 test('演员头像优先本地图片，片库顶部只显示选中的演员资料', async () => {

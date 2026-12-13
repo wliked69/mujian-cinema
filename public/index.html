@@ -14,8 +14,8 @@
   <link rel="stylesheet" href="/workspace.css?v=1.6.0-shutdown">
   <link rel="stylesheet" href="/covers.css?v=1.6.0-play-icon">
   <link rel="stylesheet" href="/mobile-layout.css?v=1.6.0-home">
-  <link rel="stylesheet" href="/libraries.css?v=1.6.1-actor-portrait">
-  <script type="module" src="/app.js?v=1.6.1-actor-portrait"></script>
+  <link rel="stylesheet" href="/libraries.css?v=1.6.1-navigation">
+  <script type="module" src="/app.js?v=1.6.1-navigation"></script>
 </head>
 <body class="signed-out">
   <a class="skip-link" href="#catalog">跳到影片列表</a>
@@ -51,6 +51,7 @@
         <div id="active-filter" class="active-filter" hidden></div>
         <div class="movie-grid" id="movie-grid"></div>
         <div id="empty-state" class="empty-state" hidden></div>
+        <div id="movie-tail" class="list-tail" role="status" hidden></div>
         <button id="load-more" class="button secondary load-more" hidden>显示更多影片</button>
       </section>
       <section class="connect-banner" id="connect-banner"><span class="banner-icon" data-icon="folder"></span><div><h3>添加片库</h3><p>支持本地文件夹、NAS 和 API 来源。</p></div><button class="button secondary" data-action="settings">添加我的片库 <span data-icon="arrow"></span></button></section>
@@ -58,10 +59,14 @@
       <section id="library-picker" aria-labelledby="library-picker-title" hidden><h1 id="library-picker-title" tabindex="-1">选择影片库</h1><p id="library-picker-description"></p><div id="library-choices"></div><button type="button" id="picker-settings" class="button secondary" data-action="manage-libraries" hidden>管理自定义影片库</button></section>
       <section id="random-page" class="random-page" aria-labelledby="random-title" hidden><header class="random-page-heading"><div><h1 id="random-title" tabindex="-1">随机九宫格</h1><p id="random-context"></p></div></header><div class="random-page-actions"><span id="random-click-hint">打开或刷新首页自动抽取。</span><button class="button primary" id="random-reroll"><span data-icon="shuffle"></span>重新抽取 9 部</button></div><div id="random-grid" class="random-grid"></div></section>
       <footer><span><span class="footer-mark">幕间</span></span><button class="text-button" data-action="about">数据来源与使用说明 <span data-icon="external"></span></button></footer>
-    </main><aside class="actors-rail" id="actors-rail" aria-labelledby="actors-title"><div class="actors-heading"><h2 id="actors-title" tabindex="-1">演员列表</h2><span id="actors-count"></span></div><label class="sr-only" for="actor-search">搜索演员</label><input id="actor-search" type="search" placeholder="查找演员…" aria-label="搜索演员"><div id="actors-list" class="actors-list"></div><button class="text-button" id="actors-more" hidden>显示更多演员</button></aside></div>
+    </main><aside class="actors-rail" id="actors-rail" aria-labelledby="actors-title"><div class="actors-heading"><h2 id="actors-title" tabindex="-1">演员列表</h2><span id="actors-count"></span></div><label class="sr-only" for="actor-search">搜索演员</label><input id="actor-search" type="search" placeholder="查找演员…" aria-label="搜索演员"><div id="actors-list" class="actors-list"></div><div id="actor-tail" class="list-tail" role="status" hidden></div><button class="text-button" id="actors-more" hidden>显示更多演员</button></aside></div>
+    <button type="button" id="back-to-top" class="browse-arrow" data-icon="arrow" aria-label="回到顶部" title="回到顶部" hidden></button>
   </div>
 
-  <dialog id="detail-dialog" class="detail-dialog" aria-label="影片详情"><div id="detail-content"></div></dialog>
+  <dialog id="detail-dialog" class="detail-dialog" aria-label="影片详情">
+    <button type="button" class="browse-arrow detail-return" data-icon="arrow" data-close="detail-dialog" aria-label="返回影片列表" title="返回影片列表"></button>
+    <div id="detail-content"></div>
+  </dialog>
 
   <dialog id="player-dialog" class="player-dialog" aria-label="视频播放器"><div class="player-heading"><div><h2 id="player-title"></h2></div><button class="icon-button" data-close="player-dialog" aria-label="关闭播放器"><span data-icon="close"></span></button></div><video id="video" controls playsinline preload="metadata"></video><div class="player-info"><p id="player-note"></p><select id="stream-select" aria-label="选择播放线路" hidden></select><button id="copy-file" class="text-button" hidden><span data-icon="copy"></span>复制原文件路径</button></div><p id="player-error" class="inline-error" role="alert" hidden></p><section id="player-episodes" class="episode-picker" hidden></section><div id="player-extras"></div></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
