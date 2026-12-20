@@ -11,7 +11,7 @@ import { createCoverCache, coverValidator, unchanged } from './lib/cover-cache.m
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { readPackage } from './lib/update-package.mjs';
 import { createStore } from './lib/store.mjs';
 import { clean, names, publicMovie, toolMovie, webUrl, actorProfiles, releaseDate } from './lib/catalog.mjs';
 import { scanDirectory, within } from './lib/scanner.mjs';
@@ -24,8 +24,7 @@ import { preserveGenres, setGenres, genrePlan, upgradeGenres } from './lib/genre
 import { preferences } from './lib/preferences.mjs';
 import { editableFacts } from './lib/facts.mjs';
 import { addComment, publicComment } from './lib/comments.mjs';
-import { networkSettings, isLoopback, isPrivateLanAddress, tokenAccessAllowed, allowedHost, accessUrls, startListening, closeListeners } from './lib/network.mjs';
-import { startDiscovery } from './lib/discovery.mjs';
+import { networkSettings, isLoopback, isPrivateLanAddress, tokenAccessAllowed, allowedHost, accessUrls, closeListeners } from './lib/network.mjs';
 import { createPlaybackTickets } from './lib/playback-tickets.mjs';
 import { sendMovieBackup } from './lib/movie-backup.mjs';
 import { planLocalRelocation } from './lib/relocation.mjs';
@@ -63,7 +62,7 @@ function applyManualFacts(movie) {
   }
 }
 
-export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = fetch, coverFetcher = fetch, updateFetcher = fetch, playerService = createPlayerService(), portOverride, onShutdown } = {}) {
+export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = fetch, coverFetcher = fetch, updateFetcher = fetch, playerService = createPlayerService(), portOverride, onShutdown, onInstall, installResult, activating = () => false } = {}) {
   const store = await createStore(dataDir);
   const coversDir = path.join(dataDir, 'covers');
   const covers = createCoverCache(undefined, path.join(dataDir, 'preview-cache')), imageIndex = createImageIndex();
@@ -74,7 +73,9 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
   const canShutdown = typeof onShutdown === 'function';
   const state = store.state;
   const updates = createUpdateChecker({ version: openapi.info.version, enabled: state.autoCheckUpdates !== false, fetcher: updateFetcher });
-  let savingUpdates = false;
+  let savingUpdates = false, downloading, streams = 0, lastVideo = 0, writes = 0;
+  let installation = installResult || {phase:'idle'};
+  const updateStatus = () => ({ ...updates.snapshot(), canInstall:typeof onInstall==='function', installation });
   initializeLibraries(state);
   initializePortraits(state);
   let actorPortraitLookup = portraitMap(state.actorPortraits), portraitBusy = false;
@@ -186,6 +187,11 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     syncTask = sync(sources, fullScan).catch(error => { job = { ...job, status: 'error', message: `保存失败：${error.message}` }; });
   }
   async function sendFile(req, res, filename, media = false, cover = null, mirrored = false) {
+    if (media && req.method==='GET' && (req.url.startsWith('/play/') || /\/video(?:[?#]|$)/.test(req.url))) {
+      streams++;
+      lastVideo = Date.now();
+      res.once('close',()=>{ streams--; lastVideo = Date.now(); });
+    }
     const stat = cover ? await fs.lstat(filename) : await fs.stat(filename);
     if (!stat.isFile()) throw new Error('文件不存在。');
     const asset = !['.html', '.js', '.css', '.json'].includes(path.extname(filename).toLowerCase());
@@ -241,6 +247,45 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     stream.on('error', () => res.destroy());
     res.on('close', () => stream.destroy()); stream.pipe(res);
   }
+  function installBlocker(allowedWrites) {
+    if (closing || backingUp || relocating || savingNetwork || savingUpdates || portraitBusy ||
+        job.status==='running' || mirror.running || writes>allowedWrites)
+      return '正在扫描、同步、备份或保存资料，请稍后重试。';
+    if (streams || Date.now()-lastVideo < 30000) return '有视频正在传输或刚播放过，请在停止播放 30 秒后重试。';
+    if ((!portOverride && listenConfig.port!==state.network.port) || listenConfig.allowLan!==state.network.allowLan ||
+        listenConfig.enableIpv6!==state.network.enableIpv6 || listenConfig.enableDiscovery!==state.network.enableDiscovery)
+      return '请先重启服务以应用待生效的网络设置。';
+    return '';
+  }
+
+  async function installRelease(req,target,signal) {
+    let error='下载或校验失败，网站未更改。请重新检查版本或检查服务器与 GitHub 的连接。';
+    try {
+      const bytes=await updates.download(target,signal);
+      error='升级包不完整或与当前服务不兼容，未安装。';
+      const files=readPackage(bytes,target);
+      if (signal.aborted || closing) return;
+      const identity=auth.actor(req);
+      const blocked=installBlocker(0);
+      if (blocked || !identity?.session || identity.user.role!=='admin') {
+        installation={phase:'failed',target,error:blocked || '管理员登录状态已改变，已取消更新。'};
+        return;
+      }
+      // Freeze new writes before the host takes the database backup. The
+      // acceptance response was sent before downloading, so the UI can poll.
+      closing=true;
+      installation={phase:'restarting',target};
+      error='无法保存当前资料，已取消更新。';
+      try {
+        auth.audit(identity.user,'updates.install',target);
+        await store.save();
+      } catch (e) { closing=false; throw e; }
+      if (!signal.aborted) onInstall({files,target});
+    } catch {
+      if (!signal.aborted) installation={phase:'failed',target,error};
+    } finally { downloading=null; }
+  }
+
   const handleRequest = async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -251,6 +296,8 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
       if (closing) return json(res, 503, { error: '网站正在关闭。' });
       const url = new URL(req.url, `http://${req.headers.host}`);
       const pathname = decodeURIComponent(url.pathname);
+      if (activating() && !(req.method==='GET' && pathname==='/api/auth/me'))
+        return json(res,503,{error:'正在验证新版服务，请稍候。'});
       if (pathname.startsWith('/play/')) {
         if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: '播放地址仅允许读取视频。' });
         const ticket = playbackTickets.get(pathname.slice(6));
@@ -323,7 +370,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
           && !canViewMovie(user, findMovie(requestedMovie[1]), state.libraries)) return json(res, 404, { error: '影片不存在或无权访问。' });
       if (req.method === 'POST' && pathname === '/api/auth/logout') { auth.logout(req, res); auth.audit(user, 'auth.logout'); await store.save(); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && pathname === '/api/auth/heartbeat') return json(res, 200, {
-        ok: true, updates: user.role === 'admin' && actor.session ? updates.snapshot() : undefined
+        ok: true, updates: user.role === 'admin' && actor.session ? updateStatus() : undefined
       });
       if (req.method === 'POST' && pathname === '/api/auth/password') {
         const input = await body(req); if (!await verifyPassword(input.currentPassword, user.passwordHash)) throw new Error('当前密码不正确。');
@@ -369,10 +416,35 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
       };
       if (pathname === '/api/admin/updates') {
         if (!actor.session || actor.token) return json(res, 403, { error: '仅限管理员网页登录。' });
-        if (req.method === 'GET') return json(res, 200, updates.snapshot());
+        if (req.method === 'GET') return json(res, 200, updateStatus());
         if (req.method !== 'POST') return json(res, 405, { error: '请求方法不支持。' });
         const input = await body(req);
-        if (input?.action === 'check') return json(res, 200, await updates.check());
+        if (downloading || closing) return json(res,409,{error:'更新正在进行，请勿重复操作。'});
+        if (input?.action === 'install') {
+          if (req.headers.origin!==url.origin || req.headers['x-cinema-client']!=='local' ||
+              req.headers['sec-fetch-site']==='cross-site') return json(res,403,{error:'仅可从本站管理员页面发起更新。'});
+          if (input.confirm!==true || typeof input.target!=='string' ||
+              Object.keys(input).some(k=>!['action','confirm','target'].includes(k)))
+            return json(res,400,{error:'请通过立即更新按钮确认目标版本。'});
+          if (typeof onInstall!=='function') return json(res,409,{error:'当前启动方式不支持自动重启。'});
+          const shown=updates.snapshot();
+          if (!shown.installable || input.target!==shown.latestVersion || shown.status!=='available')
+            return json(res,409,{error:'没有对应的可安装正式版，请重新检查。'});
+          const reason=installBlocker(1);
+          if (reason) return json(res,409,{error:reason});
+          const target=input.target;
+          downloading=new AbortController();
+          installation={phase:'downloading',target};
+          json(res,202,updateStatus());
+          void installRelease(req,target,downloading.signal);
+          return;
+        }
+        if (input?.action === 'check') {
+          const result=await updates.check();
+          if (!downloading && !result.error && ['failed','rolledBack'].includes(installation.phase))
+            installation={phase:'idle'};
+          return json(res,200,{...updateStatus(),cached:result.cached});
+        }
         if (input?.action !== 'configure' || typeof input.enabled !== 'boolean')
           return json(res, 400, { error: '更新检查设置无效。' });
         if (savingUpdates) return json(res, 409, { error: '正在保存更新设置，请稍后重试。' });
@@ -387,7 +459,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
           state.autoCheckUpdates = previous;
           throw error;
         } finally { savingUpdates = false; }
-        return json(res, 200, updates.snapshot());
+        return json(res, 200, updateStatus());
       }
       if (req.method === 'GET' && pathname === '/api/admin/network') return json(res, 200, await networkInfo());
       if (pathname === '/api/admin/shutdown') {
@@ -398,7 +470,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         const input = await body(req);
         if (input?.confirm !== true) return json(res, 400, { error: '请确认要关闭网站。' });
         if (!canShutdown) return json(res, 503, { error: '当前启动方式不支持网页关闭，请使用启动器停止服务。' });
-        if (closing || backingUp || relocating || job.status === 'running') {
+        if (closing || downloading || backingUp || relocating || job.status === 'running') {
           return json(res, 409, { error: '正在关闭、扫描、迁移或备份。请等待当前操作完成后重试。' });
         }
         const current = auth.actor(req);
@@ -823,7 +895,9 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     }
   };
   function requestHandler(req, res) {
-    const task = handleRequest(req, res);
+    const writing = !['GET','HEAD'].includes(req.method) && req.url!=='/api/auth/heartbeat';
+    if (writing) writes++;
+    const task = handleRequest(req, res).finally(()=>{ if (writing) writes--; });
     requests.add(task);
     void task.then(() => requests.delete(task), error => { requests.delete(task); res.destroy(error); });
   }
@@ -845,6 +919,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
   }
   function shutdown() {
     closing = true;
+    downloading?.abort();
     updates.close();
     return shutdownTask ??= (async () => {
       const results = await Promise.allSettled([discovery.close(), closeListeners({ server, ipv6Server }), mirror.close()]);
@@ -860,24 +935,6 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const app = await createApp({ portOverride: process.env.PORT, onShutdown: () => stop() });
-  const stop = () => { app.shutdown().catch(() => { console.error('关闭服务时保存或清理失败。'); process.exitCode = 1; }); };
-  const { listenConfig } = app;
-  try {
-    const port = await startListening(app);
-    await startDiscovery({ ...listenConfig, httpPort: port, state: app.discovery });
-    const url = `http://127.0.0.1:${port}`;
-    console.log(`\n  幕间 SCREEN ROOM\n  电影网站已启动：${url}\n  ${listenConfig.allowLan ? `允许网络访问（所有 IPv4${listenConfig.enableIpv6 ? ' / IPv6' : ''} 接口，可能包含公网地址），请检查防火墙` : '仅限本机访问'} · IPv6 ${listenConfig.enableIpv6 ? '已启用' : '未启用'} · Ctrl+C 停止\n`);
-    for (const address of accessUrls({ ...listenConfig, port }).slice(1)) console.log(`  访问地址：${address}`);
-    if (app.discovery.status === 'error') console.warn('  App 自动搜索不可用，请手动填写服务器地址。');
-    process.once('SIGINT', stop); process.once('SIGTERM', stop);
-    if (process.argv.includes('--open')) {
-      if (process.platform === 'win32') spawn('explorer.exe', [url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    }
-  } catch (error) {
-    console.error(error.code === 'EADDRINUSE' ? `端口 ${listenConfig.port} 的 IPv4 或 IPv6 地址已被占用，已停止全部监听。请关闭旧进程或更换端口。`
-      : ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes(error.code) ? '当前系统无法启用 IPv6，已停止全部监听。请检查系统 IPv6 支持，或将 data/library.json 中 network.enableIpv6 改为 false 后启动。'
-      : `服务启动失败，已停止全部监听：${error.message}`);
-    process.exitCode = 1;
-  }
+  const {runHost}=await import('./lib/service-host.mjs');
+  await runHost({open:process.argv.includes('--open')});
 }

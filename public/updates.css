@@ -30,3 +30,11 @@
   #update-time { flex-basis: 100%; }
   .update-options { row-gap: 6px; }
 }
+
+#install-note { font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; margin: 12px 0 0; }
+#update-install:disabled { opacity: .54; cursor: not-allowed; }
+.update-card[data-state=installing] #update-state { color: var(--accent); }
+@media (max-width: 600px) {
+  .update-actions { gap: 10px 12px; }
+  #update-release { flex-basis: 100%; }
+}

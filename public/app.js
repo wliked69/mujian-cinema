@@ -1,4 +1,4 @@
-import { setupUpdates } from './updates.js?v=1.8.0';
+import { setupUpdates } from './updates.js?v=1.9.0';
 import { setupTokenPanel } from './token-copy.js';
 import { setupBrowseNavigation } from './browse-navigation.js';
 import { createInfiniteList } from './infinite-list.js?v=1.6.5';
@@ -155,7 +155,13 @@ function dateLabel(iso) { return iso ? new Intl.DateTimeFormat('zh-CN', { month:
 async function load() {
   try {
     library = await api('/api/library'); $('#fatal-error').hidden = true; render(); startHeartbeat();
-    if (/^\/admin\/?$/.test(location.pathname)) {
+    let returnToUpdates = false;
+    try {
+      returnToUpdates = sessionStorage.getItem('mujian:updated') === 'yes';
+      sessionStorage.removeItem('mujian:updated');
+    } catch {}
+    if (returnToUpdates && isAdmin()) await openPreferences('network');
+    else if (/^\/admin\/?$/.test(location.pathname)) {
       if (isAdmin()) await openPreferences('sources');
       else { history.replaceState(null, '', '/'); applyPageRoute(true); toast('请使用管理员账号进入后台'); }
     }

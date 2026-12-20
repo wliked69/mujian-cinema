@@ -15,8 +15,8 @@
   <link rel="stylesheet" href="/covers.css?v=1.7.2">
   <link rel="stylesheet" href="/mobile-layout.css?v=1.6.0-home">
   <link rel="stylesheet" href="/libraries.css?v=1.6.2">
-  <link rel="stylesheet" href="/updates.css?v=1.8.0">
-  <script type="module" src="/app.js?v=1.8.0"></script>
+  <link rel="stylesheet" href="/updates.css?v=1.9.0">
+  <script type="module" src="/app.js?v=1.9.0"></script>
 </head>
 <body class="signed-out">
   <a class="skip-link" href="#catalog">跳到影片列表</a>
@@ -124,9 +124,11 @@
           <p id="update-versions"></p>
           <div class="update-actions">
             <button class="button secondary" type="button" id="update-check" disabled>立即检查</button>
+            <button class="button primary" type="button" id="update-install" aria-describedby="install-note" disabled>立即更新</button>
             <a id="update-release" href="https://github.com/wliked69/mujian-cinema/releases" target="_blank" rel="noopener noreferrer">GitHub 发布页 ↗</a>
             <small id="update-time"></small>
           </div>
+          <p id="install-note" role="status" hidden></p>
           <div class="update-options"><label class="checkbox-label"><input type="checkbox" id="update-auto" disabled aria-describedby="update-note">自动检查更新</label>
             <span id="update-note" role="status"></span>
           </div>
