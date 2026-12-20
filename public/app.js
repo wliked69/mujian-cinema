@@ -1,6 +1,9 @@
+import { setupUpdates } from './updates.js?v=1.8.0';
 import { setupTokenPanel } from './token-copy.js';
 import { setupBrowseNavigation } from './browse-navigation.js';
-import { createInfiniteList } from './infinite-list.js';
+import { createInfiniteList } from './infinite-list.js?v=1.6.5';
+import { createCoverLookahead } from './cover-lookahead.js?v=1.7.1';
+import { createVirtualGrid } from './virtual-grid.js?v=1.7.1';
 import { applyTheme, cachedTheme } from './theme.js';
 import { DEFAULT_APPEARANCE, loadDeviceAppearance, saveDeviceAppearance } from './device-appearance.js?v=1.6.0-mobile';
 import { mobileAvailable, mobileRequest } from './mobile.js?v=1.2.3-token';
@@ -94,6 +97,7 @@ function openLibraryChooser() {
 let activeSettingsPanel = 'playback', randomSelection = [], randomFingerprint = '', isRandomPage = false, actorFilter = '', currentEpisodeId = '';
 let actorDirectory = [];
 const isAdmin = () => currentUser?.role === 'admin';
+const updatePanel = setupUpdates({ api, isAdmin, toast });
 const effectivePreferences = () => ({
   playback: 'browser', player: 'default', ...library.preferences,
   ...loadDeviceAppearance(currentUser?.id, library.preferences),
@@ -111,13 +115,37 @@ async function api(url, data, method = 'POST') {
 function toast(message) { clearTimeout(toastTimer); const notice = $('#toast'); ($$('dialog[open]').at(-1) || document.body).append(notice); notice.textContent = message; notice.hidden = false; toastTimer = setTimeout(() => { notice.hidden = true; }, 4200); }
 function showDialog(id) { const dialog = $(`#${id}`); if (!dialog.open) dialog.showModal(); }
 function safeImage(url) { return /^(\/assets\/|\/media\/|https?:\/\/)/i.test(url || '') ? url : ''; }
-function image(movie, className = '') {
-  return safeImage(movie.poster) ? `<img src="${esc(movie.poster)}" alt="${esc(movie.title)} 海报" class="${className}" loading="lazy">` : fallback(movie.title);
+function image(movie, index = null) {
+  const original = safeImage(movie.localPoster || movie.poster);
+  if (!original) return fallback(movie.title);
+  // Only cards use the small preview route. Leave details, API URLs and signed
+  // third-party image links untouched.
+  let src = original, managed = '';
+  if (index !== null && /^\/media\/(?:covers\/[\w-]+\.(?:jpeg|jpg|webp|png)|[\w-]+\/poster)(?:[?#]|$)/i.test(original)) {
+    const local = new URL(original, location.origin);
+    local.searchParams.set('thumb', 'card');
+    src = local.pathname + local.search;
+    if (movie.id) managed = ' data-card-id="' + esc(movie.id) + '"';
+  }
+  if (movie.localPoster && movie.id) {
+    if (index !== null) managed = ' data-card-id="' + esc(movie.id) + '"';
+    const backup = safeImage(movie.poster);
+    if (backup && backup !== original) managed += ' data-cover-backup="' + esc(backup) + '"';
+  }
+  const first = index === null || index < 3;
+  return `<img src="${esc(src)}"${managed} alt="${esc(movie.title)} 海报" decoding="async" loading="${first ? 'eager' : 'lazy'}" fetchpriority="${first ? 'high' : 'auto'}">`;
 }
 function fallback(title) { return `<div class="poster-fallback">${icon('film')}<strong>${esc(title)}</strong></div>`; }
 document.addEventListener('error', event => {
   const el = event.target;
   if (el.tagName !== 'IMG') return;
+  if (el.dataset.coverBackup) {
+    if (el.classList.contains('cover-tiny') && el.getAttribute('src')?.startsWith('data:')) return;
+    const url=el.dataset.coverBackup;
+    delete el.dataset.coverBackup;
+    el.classList.remove('cover-pending','cover-tiny');
+    if (el.getAttribute('src')!==url) { el.src=url; return; }
+  }
   if (el.id === 'actor-profile-image') { el.hidden = true; return; }
   if (el.classList.contains('actor-image')) { el.replaceWith(document.createElement('span')); return; }
   const title = el.alt.replace(/ 海报$/, '');
@@ -163,7 +191,7 @@ function render() {
   $('#folder-filter').innerHTML = '<option value="">全部文件夹归档</option>' + [...new Set(visibleMovies().map(m => m.folderCategory).filter(Boolean))].sort((a,b) => a.localeCompare(b,'zh')).map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
   $('#folder-filter').value = oldFolder;
   actorDirectory = actorIndex(visibleMovies());
-  updateConnectionButtons(); renderSources(); renderActors(); applyPageRoute();
+  updateConnectionButtons(); renderSources(); applyPageRoute(); renderActors();
   $('#connect-banner').hidden = library.sources.length > 0 || !isAdmin();
   $('#sync-button').classList.toggle('spin', library.job?.status === 'running');
 }
@@ -191,9 +219,9 @@ function coverAction(movie) {
 function coverPlaybackMark(movie) {
   return coverCanPlay(movie) ? '<span class="detail-cover-play" aria-hidden="true">' + icon('play') + '</span>' : '';
 }
-function movieCard(m) {
+function movieCard(m, index) {
   const h = library.history[m.id];
-  return `<article class="movie-card"><button class="poster-button" ${coverAction(m)}>${image(m)}<span class="poster-overlay"></span>${durationOverlay(m)}${m.rating ? `<span class="rating-badge">${icon('star')}${Number(m.rating).toFixed(1)}</span>` : ''}<span class="source-badge">${m.kind === 'demo' ? '精选电影' : m.episodeCount ? `电视剧 · ${m.episodeCount} 集` : m.kind === 'local' ? `NAS / ${esc(m.extension)}` : 'API 片库'}</span>${coverCanPlay(m) ? coverPlaybackMark(m) : '<span class="poster-play" aria-hidden="true">' + icon('info') + '</span>'}${h?.duration ? `<span class="movie-progress" data-progress="${Math.min(100, h.position / h.duration * 100)}"></span>` : ''}</button><button class="favorite-button ${m.favorite ? 'is-favorite' : ''}" data-favorite="${esc(m.id)}" title="${m.favorite ? '移除收藏' : '收藏影片'}" aria-label="${m.favorite ? '移除收藏' : '收藏'} ${esc(m.title)}" aria-pressed="${m.favorite}">${icon('heart')}</button><button class="movie-title" data-detail="${esc(m.id)}">${esc(m.title)}</button><div class="movie-info"><span>${m.year || '未知年份'}</span><span>·</span><span class="genre-text">${esc(m.genres?.slice(0, 2).join(' / ') || '未分类')}</span></div></article>`;
+  return `<article class="movie-card"><button class="poster-button" ${coverAction(m)}>${image(m, index)}<span class="poster-overlay"></span>${durationOverlay(m)}${m.rating ? `<span class="rating-badge">${icon('star')}${Number(m.rating).toFixed(1)}</span>` : ''}<span class="source-badge">${m.kind === 'demo' ? '精选电影' : m.episodeCount ? `电视剧 · ${m.episodeCount} 集` : m.kind === 'local' ? `NAS / ${esc(m.extension)}` : 'API 片库'}</span>${coverCanPlay(m) ? coverPlaybackMark(m) : '<span class="poster-play" aria-hidden="true">' + icon('info') + '</span>'}${h?.duration ? `<span class="movie-progress" data-progress="${Math.min(100, h.position / h.duration * 100)}"></span>` : ''}</button><button class="favorite-button ${m.favorite ? 'is-favorite' : ''}" data-favorite="${esc(m.id)}" title="${m.favorite ? '移除收藏' : '收藏影片'}" aria-label="${m.favorite ? '移除收藏' : '收藏'} ${esc(m.title)}" aria-pressed="${m.favorite}">${icon('heart')}</button><button class="movie-title" data-detail="${esc(m.id)}">${esc(m.title)}</button><div class="movie-info"><span>${m.year || '未知年份'}</span><span>·</span><span class="genre-text">${esc(m.genres?.slice(0, 2).join(' / ') || '未分类')}</span></div></article>`;
 }
 function renderGrid() {
   const filtered = filteredMovies();
@@ -223,6 +251,7 @@ function renderGrid() {
   $('#empty-state').hidden = filtered.length > 0;
   $('#empty-state').innerHTML = `${icon(view === 'favorites' ? 'heart' : view === 'history' ? 'clock' : 'search')}<h3>${view === 'favorites' ? '暂无收藏' : view === 'history' ? '暂无观看记录' : '没有符合条件的影片'}</h3><p>${view === 'favorites' ? '点击影片的收藏按钮可添加。' : view === 'history' ? '开始播放后会记录观看进度。' : library.movies.length ? '可修改搜索词或清除筛选。' : (isAdmin() ? '请添加本地文件夹、NAS 或 API 来源。' : '此片库没有可见影片，请联系管理员。')}</p><button class="button secondary" data-action="${visibleMovies().length || !isAdmin() ? 'reset-filters' : 'settings'}">${visibleMovies().length || !isAdmin() ? '浏览全部影片' : '添加片库'}</button>`;
   if (isRandomPage) drawRandom(false);
+  else clearRandomCards();
 }
 function openRandom() { setMobileActorPanel(false); const url = randomUrl(); if (location.pathname === '/random') drawRandom(true); else { history.pushState(null,'',url); applyPageRoute(true); } }
 function openHome() {
@@ -230,6 +259,15 @@ function openHome() {
   history.pushState(null, '', '/' + (activeLibrary ? '?' + new URLSearchParams(libraryQuery()) : ''));
   randomFingerprint = '';
   applyPageRoute(true);
+}
+function clearRandomCards() {
+  const grid = $('#random-grid');
+  for (const card of grid.children) coverLookahead.drop(card);
+  grid.replaceChildren();
+}
+function refreshRandomCards() {
+  const grid = $('#random-grid'), width = grid.querySelector('.random-poster')?.clientWidth;
+  if (width) coverLookahead.update(grid, width, node => node.getBoundingClientRect().top);
 }
 function drawRandom(force = true) {
   $('#random-click-hint').textContent = usesDirectCoverPlayback()
@@ -241,10 +279,15 @@ function drawRandom(force = true) {
   randomFingerprint = fingerprint;
   if (/^\/random\/?$/.test(location.pathname)) history.replaceState(history.state,'',randomUrl());
   $('#random-context').textContent = `${libraryName()} · ${viewNames[view]} / ${actorFilter ? `演员：${actorFilter}` : genre || '全部类别'} · 当前筛选 ${pool.length} 部候选 · 本次抽出 ${randomSelection.length} 部，不重复`;
-  $('#random-grid').innerHTML = Array.from({ length: 9 }, (_, index) => {
+  clearRandomCards();
+  const template = document.createElement('template');
+  template.innerHTML = Array.from({ length: 9 }, (_, index) => {
     const movie = randomSelection[index];
-    return movie ? `<article class="random-card"><button class="random-poster poster-direct" ${coverAction(movie)}>${image(movie)}${durationOverlay(movie)}${coverPlaybackMark(movie)}</button><button class="random-copy" data-detail="${esc(movie.id)}" aria-label="查看 ${esc(movie.title)} 的详情与选集"><span class="random-number">0${index + 1}</span><strong>${esc(movie.title)}</strong><small>${movie.year || '未知年份'}${movie.rating ? ` · ★ ${Number(movie.rating).toFixed(1)}` : ''}</small><small>${esc(movie.genres.slice(0, 2).join(' / '))}</small></button></article>` : `<div class="random-slot-empty">${icon('film')}<span>${pool.length ? '候选不足 9 部' : '当前筛选没有影片'}</span></div>`;
+    return movie ? `<article class="random-card"><button class="random-poster poster-direct" ${coverAction(movie)}>${image(movie, index)}${durationOverlay(movie)}${coverPlaybackMark(movie)}</button><button class="random-copy" data-detail="${esc(movie.id)}" aria-label="查看 ${esc(movie.title)} 的详情与选集"><span class="random-number">0${index + 1}</span><strong>${esc(movie.title)}</strong><small>${movie.year || '未知年份'}${movie.rating ? ` · ★ ${Number(movie.rating).toFixed(1)}` : ''}</small><small>${esc(movie.genres.slice(0, 2).join(' / '))}</small></button></article>` : `<div class="random-slot-empty">${icon('film')}<span>${pool.length ? '候选不足 9 部' : '当前筛选没有影片'}</span></div>`;
   }).join('');
+  coverLookahead.prepare(template.content);
+  $('#random-grid').append(template.content);
+  refreshRandomCards();
   $('#random-reroll').disabled = !pool.length;
 }
 $('#random-reroll').addEventListener('click', () => drawRandom(true));
@@ -262,7 +305,7 @@ function openDetail(id) {
   browseNavigation.enter(id);
   const m = selectedMovie, source = library.sources.find(s => s.id === m.sourceId);
   $('#detail-content').innerHTML = `<div class="detail-art" id="detail-art"><button class="icon-button" data-close="detail-dialog" aria-label="关闭影片详情">${icon('close')}</button></div><div class="detail-main"><div><div class="detail-poster"><button class="detail-poster-play" data-play="${esc(m.id)}" aria-label="播放 ${esc(m.title)}">${image(m)}${m.playable ? `<span class="detail-cover-play" aria-hidden="true">${icon('play')}</span>` : ''}</button></div><p class="detail-note">${esc(source?.name || '本地示例片库')}${m.kind === 'demo' ? '<br>仅供资料展示 · 不含正片' : ''}</p></div><div class="detail-info"><h2>${esc(m.title)}</h2>${m.episodeCount ? `<p class="tv-label">电视剧 · 共 ${m.episodeCount} 集</p>` : ''}<div class="detail-original">${esc(m.originalTitle)}</div><div class="movie-meta">${m.rating ? `<span class="rating-inline">${icon('star')}${Number(m.rating).toFixed(1)}</span><span>·</span>` : ''}<span>${m.year || '年份待补全'}</span>${m.duration ? `<span>·</span><span>${esc(m.duration)}</span>` : ''}${m.extension ? `<span>·</span><span>${esc(m.extension)}</span>` : ''}</div>${renderFactRows(m)}${renderGenreEditor(m)}${episodePicker(m)}<p class="detail-overview">${esc(m.overview || '暂无剧情简介，可通过 NFO 或 API 补全影片资料。')}</p><div class="detail-credit">${m.metadataGenres?.length ? `<div><strong>电影类型</strong>${esc(m.metadataGenres.join(' / '))}</div>` : ''}${m.director ? `<div><strong>导演</strong>${esc(m.director)}</div>` : ''}${m.folderCategory ? `<div><strong>文件夹归档</strong>${esc(m.folderCategory)}</div>` : ''}${m.fileName ? `<div><strong>文件</strong>${esc(m.fileName)}</div>` : ''}</div><div class="detail-actions">${m.playable ? `<button class="button primary" data-play="${esc(m.id)}">${icon('play')} 播放</button>` : `<button class="button primary" data-action="settings">${icon('folder')} 连接自己的片库</button>`}<button class="button secondary" data-favorite="${esc(m.id)}">${icon(m.favorite ? 'check' : 'heart')}${m.favorite ? '已收藏' : '加入收藏'}</button>${m.kind === 'local' && m.mediaType !== 'tv' && isAdmin() ? `<button class="text-button" data-match="${esc(m.id)}">${icon('spark')}匹配资料</button>` : ''}</div>${m.kind === 'demo' ? '<p class="detail-note">这是示例电影资料。连接 NAS 后，可播放你自己有权使用的视频文件。</p>' : !m.playable ? '<p class="detail-note">该接口只提供电影资料，没有可播放的视频地址。</p>' : m.kind === 'local' ? '<p class="detail-note">自动采用设置中的播放器。切换播放器请到左下角设置；网页模式不含转码。</p>' : ''}<div id="match-results" class="match-results" hidden></div></div></div>`;
-  const bg = safeImage(m.backdrop || m.poster); $('#detail-dialog').classList.toggle('has-no-art', !bg); if (bg) $('#detail-art').style.backgroundImage = `url(${JSON.stringify(bg)})`;
+  const bg = safeImage(m.backdrop || m.localPoster || m.poster); $('#detail-dialog').classList.toggle('has-no-art', !bg); if (bg) $('#detail-art').style.backgroundImage = `url(${JSON.stringify(bg)})`;
   $('#detail-content').insertAdjacentHTML('beforeend', movieDiscussion(m, false));
   showDialog('detail-dialog'); $('#detail-dialog').scrollTop = 0; loadComments(m.id);
 }
@@ -529,8 +572,11 @@ $('#retry').addEventListener('click', load);
 document.addEventListener('keydown', event => { if (event.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { event.preventDefault(); $('#search').focus(); } });
 for (const dialog of $$('dialog')) dialog.addEventListener('click', event => { if (event.target !== dialog) return; const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); });
 function showAuth(setup) {
+  updatePanel.reset();
   tokenPanel.clear();
   browseNavigation.discard();
+  coverLookahead.reset();
+  clearRandomCards();
   movieList.render([], null);
   actorList.render([], null);
   actorDirectory = [];
@@ -673,11 +719,17 @@ document.addEventListener('click', async event => {
   if (el.dataset.editUser) { const u = adminUsers.find(u => u.id === el.dataset.editUser); if (!u) return; const f = $('#user-form'); f.elements.id.value = u.id; f.elements.username.value = u.username; f.elements.username.disabled = true; f.elements.displayName.value = u.displayName; f.elements.role.value = u.role; f.elements.enabled.value = String(u.enabled); f.elements.password.value = ''; f.elements.password.required = false; $('#user-form-title').textContent = `编辑用户：${u.displayName}`; $('#user-password-label').textContent = '重置密码（留空则不修改）'; $('#cancel-user-edit').hidden = false; paintUserAccess(u.libraryAccess); f.elements.displayName.focus(); }
   if (el.dataset.revokeToken) { try { await api(`/api/admin/tokens/${el.dataset.revokeToken}`, {}, 'DELETE'); tokenPanel.revoked(el.dataset.revokeToken); await refreshTokens(); toast('调试令牌已撤销'); } catch (error) { adminError(error); } }
 });
+function heartbeat() {
+  if (currentUser && document.visibilityState === 'visible') {
+    api('/api/auth/heartbeat', {}).then(result => updatePanel.heartbeat(result.updates)).catch(() => {});
+  }
+}
 function startHeartbeat() {
   clearInterval(heartbeatTimer);
-  heartbeatTimer = setInterval(() => { if (currentUser && document.visibilityState === 'visible') api('/api/auth/heartbeat', {}).catch(() => {}); }, 60000);
+  if (isAdmin()) void updatePanel.refresh();
+  heartbeatTimer = setInterval(heartbeat, 60000);
 }
-document.addEventListener('visibilitychange', () => { if (currentUser && document.visibilityState === 'visible') api('/api/auth/heartbeat', {}).catch(() => {}); });
+document.addEventListener('visibilitychange', heartbeat);
 const settingsLabels = { playback: '播放器设置', appearance: '外观与主题', account: '账号与登录', libraries: '影片库管理', sources: '片库来源', backup: '影片备份', users: '用户管理', logins: '登录设备管理', network: '服务与网络', debug: 'AI / 调试接口', about: '关于与帮助' };
 async function selectSettingsPanel(panel) {
   if (!settingsLabels[panel]) panel = 'playback';
@@ -700,7 +752,7 @@ async function selectSettingsPanel(panel) {
     if (panel === 'sources') { selectTab('nas'); renderSources(); }
     if (panel === 'users') { await refreshUsers(); await refreshLoginMonitor(); }
     if (panel === 'logins') { await refreshLoginMonitor(); startLoginMonitor(); }
-    if (panel === 'network') await loadNetworkSettings();
+    if (panel === 'network') { void updatePanel.refresh(); await loadNetworkSettings(); }
     if (panel === 'debug') await refreshTokens();
   } catch (error) { adminError(error); }
 }
@@ -738,20 +790,31 @@ $('.settings-navigation [role=tablist]').addEventListener('keydown', event => {
   selectSettingsPanel(tabs[index].dataset.settingPanel); tabs[index].focus();
 });
 const movieGrid = $('#movie-grid');
-const movieList = createInfiniteList({
-  container: movieGrid, tail: $('#movie-tail'), more: $('#load-more'),
-  batchSize: 48, unit: '部影片', margin: '0px 0px 600px 0px', renderItem: movieCard,
+const coverLookahead = createCoverLookahead(window, {
+  viewer: () => currentUser?.id,
+  expired() { currentUser = null; showAuth(false); },
+  missing(img) { img.outerHTML = fallback(img.alt.replace(/ 海报$/, '')); },
+});
+const movieList = createVirtualGrid({
+  win: window, covers: coverLookahead, container: movieGrid,
+  tail: $('#movie-tail'), more: $('#load-more'), renderItem: movieCard,
   prepare(fragment) {
+    coverLookahead.prepare(fragment);
     fragment.querySelectorAll('[data-progress]').forEach(el => { el.style.width = el.dataset.progress + '%'; });
   },
 });
+if (window.ResizeObserver) new ResizeObserver(refreshRandomCards).observe($('#random-grid'));
+else window.addEventListener('resize', refreshRandomCards);
 const twoColumnScreen = matchMedia('(max-width: 600px)');
 let preferredColumns = 'auto';
 function updateMovieGridColumns() {
   const width = movieGrid.clientWidth;
   const columns = preferredColumns === 'auto' ? null : fitMovieColumns(preferredColumns, width, parseFloat(getComputedStyle(movieGrid).columnGap));
   const layout = columns ? `repeat(${twoColumnScreen.matches ? Math.min(columns, 2) : columns}, minmax(0, 1fr))` : '';
-  if (movieGrid.style.gridTemplateColumns !== layout) movieGrid.style.gridTemplateColumns = layout;
+  if (movieGrid.style.gridTemplateColumns !== layout) {
+    movieGrid.style.gridTemplateColumns = layout;
+    movieList.refresh();
+  }
 }
 if (typeof ResizeObserver === 'function') new ResizeObserver(updateMovieGridColumns).observe(movieGrid);
 else window.addEventListener('resize', updateMovieGridColumns);
@@ -813,8 +876,64 @@ async function refreshLoginMonitor() {
 function startLoginMonitor() { clearInterval(loginMonitorTimer); loginMonitorTimer = setInterval(() => { if ($('#preferences-dialog').open && !$('#admin-logins').hidden) refreshLoginMonitor(); }, 15000); }
 $('#preferences-dialog').addEventListener('close', () => clearInterval(loginMonitorTimer));
 $('#refresh-logins').addEventListener('click', refreshLoginMonitor);
+let previewRefresh;
+$('#save-external-covers').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try { renderPreviewStatus((await api('/api/admin/previews', {action:button.dataset.actionType})).covers); }
+  catch (error) { adminError(error); }
+  finally { button.disabled=false; }
+});
+function renderPreviewStatus(info) {
+  const label = $('#preview-status');
+  if (!info?.disk) { label.textContent = '服务端尚未更新，请检查安装目录并重新启动网站。'; return; }
+  const transfer = info.transferred, summary = $('#image-sync-status');
+  if (summary) summary.hidden = !transfer;
+  if (summary && transfer) {
+    summary.textContent = '图片直传：已关联 ' + transfer.covers + ' 部影片的封面、' + transfer.actors +
+      ' 张不同的演员头像。' + (transfer.legacy ? '仍有 ' + transfer.legacy + ' 处旧图片链接，请在发送端点击「补传图片」。' :
+      '在发送端点击「补传图片」可补齐已有文件。') + '原图和磁盘小图分开统计。';
+  }
+  const ext = info.external, action = $('#save-external-covers');
+  action.hidden = !ext?.eligible;
+  action.dataset.actionType = ext?.running ? 'stop' : 'start';
+  action.textContent = ext?.running ? '暂停保存' : ext?.checked ? '继续保存并补齐小图' : '一键保存外链封面';
+  const hint = $('#external-preview-note');
+  hint.hidden = action.hidden;
+  if (ext?.eligible) {
+    hint.textContent = '可保存外链原图 ' + ext.eligible + ' 张，已保存 ' + ext.saved + ' 张' +
+      (ext.running || ext.checked ? ' · ' + (ext.running ? '正在处理 ' : ext.stopped ? '已暂停 ' : '已检查 ') +
+       ext.checked + ' / ' + ext.total + '，未成功 ' + ext.failed + ' 张' : '') +
+      (ext.lastError ? '。最近一次失败：' + ext.lastError + (ext.paused ? '，已暂缓访问外站' : '') : '') +
+      '。浏览时自动保存，或点击按钮让服务器分批下载已有封面到 data/covers，跳过已有原图。会使用网络流量和磁盘空间。';
+  }
+  clearTimeout(previewRefresh);
+  if (ext?.running) previewRefresh=setTimeout(async()=>{
+    if (!$('#preferences-dialog').open || $('#admin-network').hidden) return;
+    try { renderPreviewStatus((await api('/api/admin/previews')).covers); } catch { /* manual refresh remains available */ }
+  },2500);
+  const state = info.running ? '正在预热 ' + info.checked + ' / ' + info.total :
+    info.total ? '已检查 ' + info.checked + ' / ' + info.total + ' 张本地封面' : '按需加载';
+  const stats = [state, '磁盘小图 ' + info.disk.files + ' 张（' + (info.disk.bytes / 1048576).toFixed(1) + ' MB）',
+    '本次启动：生成 ' + info.generated + ' 张，复用磁盘 ' + info.restored + ' 张',
+    '列表请求：小图 ' + info.small + ' 次，浏览器复用 ' + info.validated + ' 次，原图 ' + info.original + ' 次'];
+  if (info.failed) stats.push('未成功缩图 ' + info.failed + ' 次，已回退原图');
+  if (!info.decoder) stats.push('当前无法生成新缩略图，未命中缓存时使用原图');
+  if (info.disk.status === 'error') stats.push('缓存目录不可用，请检查 data 目录写入权限或磁盘剩余空间');
+  const browser = coverLookahead.stats;
+  stats.push('本页：本地复用 ' + browser.local + ' 张，传输 ' + browser.transferred + ' 张，批量校验 ' + browser.plans + ' 次，直连外站 ' + browser.direct + ' 次');
+  label.textContent = stats.join(' · ');
+}
+$('#refresh-previews').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try { renderPreviewStatus((await api('/api/admin/diagnostics')).covers); }
+  catch (error) { adminError(error); }
+  finally { button.disabled = false; }
+});
 function renderNetwork(data) {
   networkState = data;
+  renderPreviewStatus(data.covers);
   $('#shutdown-open').disabled = shutdownRequested || data.canShutdown !== true;
   $('#shutdown-unavailable').hidden = data.canShutdown === true;
   const form = $('#network-form'); form.elements.port.value = data.saved.port; form.elements.allowLan.checked = data.saved.allowLan; form.elements.enableIpv6.checked = !!data.saved.enableIpv6;
@@ -1076,7 +1195,7 @@ $('#actor-portrait-reset').addEventListener('click', () => {
   if (isAdmin() && confirm('恢复资料头像？只撤销本站上传的覆盖，不改 NAS 或 NFO 图片。')) updateActorPortrait(null);
 });
 function actorCard(a) {
-  return `<button class="actor-item ${actorFilter===a.name?'active':''}" data-actor="${esc(a.name)}" aria-label="演员 ${esc(a.name)}，${a.count} 部影片"><span class="actor-photo">${safeImage(a.photo)?`<img class="actor-image" src="${esc(a.photo)}" alt="${esc(a.name)} 照片" loading="lazy">`:'<span class="actor-photo-empty" aria-hidden="true"></span>'}</span><span><strong>${esc(a.name)}</strong><small>${a.count} 部参演影片</small></span></button>`;
+  return `<button class="actor-item ${actorFilter===a.name?'active':''}" data-actor="${esc(a.name)}" aria-label="演员 ${esc(a.name)}，${a.count} 部影片"><span class="actor-photo">${safeImage(a.photo)?`<img class="actor-image" src="${esc(a.photo)}" alt="${esc(a.name)} 照片" decoding="async" loading="lazy" fetchpriority="low">`:'<span class="actor-photo-empty" aria-hidden="true"></span>'}</span><span><strong>${esc(a.name)}</strong><small>${a.count} 部参演影片</small></span></button>`;
 }
 const actorList = createInfiniteList({
   container: $('#actors-list'), tail: $('#actor-tail'), more: $('#actors-more'),

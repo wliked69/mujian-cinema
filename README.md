@@ -2,17 +2,26 @@
 
 本地与 NAS 私人影视库：把电影、剧集、资料和账号权限放在自己的服务器上。
 
-**Node.js 22+ · 无第三方 Node 运行依赖 · Windows 图形化管理 · Android 折叠屏客户端**
+**Node.js 22+ · 无需 npm 安装依赖 · Windows 图形化管理 · Android 折叠屏客户端**
 
 ## 下载
 
 进入 [Releases 下载页](https://github.com/wliked69/mujian-cinema/releases/latest)，不要把页面自动生成的 Source code 当作预编译程序。
 
-- **Windows 服务端**：下载 `Mujian-Cinema-Server-1.6.2-Windows.zip`，完整解压后双击 `ScreenRoom.exe`。压缩包内附网页、服务端和管理面板，不包含用户资料或 Node 运行环境；缺少 Node 时由启动器联网准备。
+- **Windows 服务端**：下载 `Mujian-Cinema-Server-1.8.0-Windows.zip`，完整解压后双击 `ScreenRoom.exe`。压缩包内附网页、服务端和管理面板，不包含用户资料或 Node 运行环境；缺少 Node 时由启动器联网准备。
 - **Android 客户端**：下载 `Mujian-Cinema-Android-1.2.3-debug.apk`。Android 8.0+，需要连接自己的服务端。这是测试签名构建，并非应用商店正式版；尚未真机验证所有折叠状态与播放器。
-- **独立 AI 客户端**：运行 Codex 的电脑只需 Node.js 22+ 和 `Mujian-Cinema-AI-Client-1.6.2.zip`。服务端完整包也包含这套工具。
-- **已有 1.6.1 服务端**：可下载 `Mujian-Cinema-Server-1.6.1-to-1.6.2.zip`。先在管理面板备份网站资料，关闭面板与服务，再解压到 `ScreenRoom.exe` 所在目录，合并文件夹并覆盖同名文件。不要删除 `data/`。重新启动并刷新网页。
+- **独立 AI 客户端**：运行 Codex 的电脑只需 Node.js 22+ 和 `Mujian-Cinema-AI-Client-1.8.0.zip`。服务端完整包也包含这套工具。
+- **已有 1.6.2 至 1.7.2 服务端**：可下载 `Mujian-Cinema-Server-1.6.2-to-1.8.0.zip`。先在管理面板备份网站资料，关闭面板与服务，再解压到 `ScreenRoom.exe` 所在目录，合并文件夹并覆盖同名文件。不要删除 `data/`。重新启动并刷新网页。
 - `SHA256SUMS.txt` 提供附件校验值。Windows 程序由本项目源码构建，未附商业代码签名。
+
+## v1.8.0 · 网站更新
+
+管理员进入 **设置 → 服务与网络 → 网站更新**，可以立即检查、关闭或重新开启自动检查。发现新版本时，设置入口会显示提示。服务端只检查 GitHub 正式版，不会自动下载安装、重启或降级。
+
+- 服务器启动后约 5 秒检查一次，之后每 24 小时检查一次。网络异常不影响播放。
+- 管理员可查看本机版本、最新正式版、上次检查时间，点击链接前往对应版本的 GitHub 发布页。
+- 本次还包含大库滚动加载、缓存缩略图、可用外链封面本地化及局域网图片直传接口。详见[服务端更新说明](docs/LOCAL-GUIDE.md#网站版本更新)。
+- 仅网站服务端升级到 1.8.0。Android 客户端沿用 1.2.3 测试版，无需重新安装。
 
 ## 功能
 
@@ -123,6 +132,8 @@ cd android
 - AI 调试令牌可撤销，默认只读且限本机；不能管理账号或任意执行代码。令牌仅交给你信任的工具。
 - 不包含服务器转码、自动连播、离线下载或任何电影正片；请只导入自己有权使用的视频。
 - 当前仓库未额外授予开源许可证；公开可见不等于授予任意再分发许可。第三方资源遵守各自权利与条款。
+
+本地缩略图处理使用随附的 WebAssembly 编解码器，来源、版本及许可见 [NOTICE](lib/vendor/jsquash/NOTICE.txt) 和各子目录的 LICENSE 文件。
 
 ## 验证
 

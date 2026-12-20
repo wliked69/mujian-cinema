@@ -1,0 +1,15 @@
+Offline codecs for Mujian / Screen Room.
+This software is based in part on the work of the Independent JPEG Group.
+Unmodified JS and WASM files from the following npm tarballs. See the LICENSE files in each subfolder.
+
+@jsquash/webp@1.5.0
+https://registry.npmjs.org/@jsquash/webp/-/webp-1.5.0.tgz
+SHA512: 2a080ba23d8c9d149f22a4de29ed4499b9634d7dafb95ee687bf64f3d3c22f5a72aa20d42dc3ccd4be3bb70c57b748646faf05ef46d788bdf5331b2ea19b4a17
+
+@jsquash/jpeg@1.6.0
+https://registry.npmjs.org/@jsquash/jpeg/-/jpeg-1.6.0.tgz
+SHA512: cf0378e80c21d5533a8179487002f06f95b3a8ae47d9eebe03072cd503fc02f4bca21b0afec6c4e1eb2f987e23865856efe0a0894530c3aeaf8346939e548830
+
+@jsquash/png@3.1.1
+https://registry.npmjs.org/@jsquash/png/-/png-3.1.1.tgz
+SHA512: 0b5d2973ed07ea3d21f1f10d39f9c63af9170a6be94904c31a57c6774b07a616613d2193c8b8c8ac76dad0569965db0aa80ff096685889c5076fddaf7d9a616b

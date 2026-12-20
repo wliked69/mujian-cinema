@@ -1,6 +1,13 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { createCoverMirror, mirrorInfo } from './lib/cover-mirror.mjs';
+import { createImageSync, imageSyncStats, retainSyncedPhotos } from './lib/image-sync.mjs';
+import { coverPlan } from './lib/cover-plan.mjs';
+import { cardWidth, cardTag, frameAt, isPack } from './lib/card-variants.mjs';
+import { createCoverCache, coverValidator, unchanged } from './lib/cover-cache.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -11,6 +18,7 @@ import { scanDirectory, within } from './lib/scanner.mjs';
 import { fetchSource, fetchJson } from './lib/providers.mjs';
 import { createAuth, safeUser, makeUser, hashPassword, verifyPassword } from './lib/auth.mjs';
 import { openapi } from './lib/openapi.mjs';
+import { createUpdateChecker } from './lib/github-updates.mjs';
 import { createPlayerService } from './lib/players.mjs';
 import { preserveGenres, setGenres, genrePlan, upgradeGenres } from './lib/genres.mjs';
 import { preferences } from './lib/preferences.mjs';
@@ -21,9 +29,23 @@ import { startDiscovery } from './lib/discovery.mjs';
 import { createPlaybackTickets } from './lib/playback-tickets.mjs';
 import { sendMovieBackup } from './lib/movie-backup.mjs';
 import { planLocalRelocation } from './lib/relocation.mjs';
-import { libraryAccess, movieAccess, canViewMovie, canViewSource, visibleLibraries, referencesImage } from './lib/library-access.mjs';
+import { libraryAccess, movieAccess, canViewMovie, canViewSource, visibleLibraries, createImageIndex } from './lib/library-access.mjs';
 import { initializeLibraries, planLibrary } from './lib/libraries.mjs';
 import { initializePortraits, portraitMap, actorKey, movieActors, readPortrait, savePortraitFile } from './lib/actor-portraits.mjs';
+
+const compress = promisify(gzip);
+async function libraryJson(req, res, value) {
+  const body = JSON.stringify(value);
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' };
+  const encodings = (req.headers['accept-encoding'] || '').split(',');
+  if (body.length > 16384 && encodings.some(item => /^\s*gzip\s*(?:;\s*q\s*=\s*(?:1(?:\.0*)?|0?\.\d*[1-9]\d*))?\s*$/i.test(item))) {
+    const encoded = await compress(body, { level: 1 });
+    res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': encoded.length });
+    return res.end(encoded);
+  }
+  res.writeHead(200, headers);
+  res.end(body);
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -41,19 +63,29 @@ function applyManualFacts(movie) {
   }
 }
 
-export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = fetch, playerService = createPlayerService(), portOverride, onShutdown } = {}) {
+export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = fetch, coverFetcher = fetch, updateFetcher = fetch, playerService = createPlayerService(), portOverride, onShutdown } = {}) {
   const store = await createStore(dataDir);
   const coversDir = path.join(dataDir, 'covers');
+  const covers = createCoverCache(undefined, path.join(dataDir, 'preview-cache')), imageIndex = createImageIndex();
   const actorsDir = path.join(dataDir, 'actors');
   let backingUp = false, relocating = false;
   let closing = false, shutdownTask, syncTask;
   const requests = new Set();
   const canShutdown = typeof onShutdown === 'function';
   const state = store.state;
+  const updates = createUpdateChecker({ version: openapi.info.version, enabled: state.autoCheckUpdates !== false, fetcher: updateFetcher });
+  let savingUpdates = false;
   initializeLibraries(state);
   initializePortraits(state);
   let actorPortraitLookup = portraitMap(state.actorPortraits), portraitBusy = false;
-  const exposedMovie = (movie, favorites) => publicMovie(movie, favorites, actorPortraitLookup);
+  const mirror = createCoverMirror(coversDir, covers, coverFetcher);
+  const coverStats = async () => ({ ...covers.stats(), transferred:imageSyncStats(state.movies), external:await mirror.stats(state.movies) });
+  const exposedMovie = (movie, favorites) => {
+    const result = publicMovie(movie, favorites, actorPortraitLookup);
+    const item = mirrorInfo(movie);
+    if (item) result.localPoster = item.route;
+    return result;
+  };
   for (const movie of state.movies) {
     if (movie.kind === 'local' && movie.genreModel !== 2) {
       const group = state.sources.find(source => source.id === movie.sourceId)?.category;
@@ -88,6 +120,10 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     for await (const chunk of req) { text += chunk; if (Buffer.byteLength(text) > 1_000_000) throw new Error('请求过大。'); }
     try { return JSON.parse(text || '{}'); } catch { throw new Error('请求不是有效 JSON。'); }
   }
+  const syncImages = createImageSync({
+    dataDir, store, auth, imageIndex, portraits:()=>actorPortraitLookup,
+    busy:()=>closing || relocating || backingUp || job.status==='running',
+  });
   async function sync(sources, fullScan) {
     job = { status: 'running', found: 0, folders: 0, warnings: [], message: '正在连接片库…', startedAt: Date.now() };
     let failures = 0, imported = 0, skipped = 0, probed = 0;
@@ -115,6 +151,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
           }
           preserveGenres(movie, previous);
           if (previous?.manualFacts) { movie.manualFacts = { ...previous.manualFacts }; applyManualFacts(movie); }
+          retainSyncedPhotos(movie, previous);
           if (movie.episodes?.length) {
             const ids = new Set(movie.episodes.map(e => e.id));
             for (const p of Object.values(state.profiles || {})) {
@@ -136,6 +173,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     }
     state.updatedAt = new Date().toISOString();
     await store.save();
+    if (failures < sources.length) covers.scheduleWarm(state.movies, coversDir);
     const scanSummary = skipped || probed ? ` · 跳过 ${skipped} 个未变视频，检测 ${probed} 个视频` : '';
     job = { ...job, status: failures === sources.length ? 'error' : 'done', found: imported, skipped, probed, finishedAt: Date.now(),
       message: failures === sources.length ? '同步失败，原有片库未改动' : `已更新 ${imported} 部影片${scanSummary}${failures ? `，${failures} 个来源失败` : ''}` };
@@ -147,12 +185,46 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     if (!sources.length) throw new Error('请先添加 NAS 文件夹或 API 来源。');
     syncTask = sync(sources, fullScan).catch(error => { job = { ...job, status: 'error', message: `保存失败：${error.message}` }; });
   }
-  async function sendFile(req, res, filename, media = false) {
-    const stat = await fs.stat(filename);
+  async function sendFile(req, res, filename, media = false, cover = null, mirrored = false) {
+    const stat = cover ? await fs.lstat(filename) : await fs.stat(filename);
     if (!stat.isFile()) throw new Error('文件不存在。');
     const asset = !['.html', '.js', '.css', '.json'].includes(path.extname(filename).toLowerCase());
     const headers = { 'Content-Type': TYPES[path.extname(filename).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Cache-Control': media ? 'private, no-store' : asset ? 'public, max-age=3600' : 'no-store' };
-    const range = req.headers.range;
+    // Only called after session, movie access and path checks. Even a browser
+    // with a matching ETag must revalidate after logout or permission changes.
+    const card = typeof cover === 'number';
+    const range = card ? undefined : req.headers.range;
+    if (cover && !range) {
+      const key = coverValidator(filename, stat, card);
+      const etag = card ? cardTag(key, cover) : key;
+      headers['Cache-Control'] = 'private, no-cache, must-revalidate';
+      headers.Vary = 'Cookie';
+      headers.ETag = etag;
+      if (card) headers['Accept-Ranges'] = 'none';
+      if (unchanged(req.headers['if-none-match'], etag)) {
+        if (card && req.method === 'GET') covers.record('validated');
+        // Do not change the browser's cached media type on revalidation.
+        delete headers['Content-Type'];
+        res.writeHead(304, headers);
+        return res.end();
+      }
+      if (card) {
+        const data = req.method === 'HEAD' ? covers.peek(key) : await covers.card(filename, stat, key, false, mirrored ? 650 : 60);
+        const frame = frameAt(data, cover);
+        const preview = frame && frame.length < stat.size;
+        // A multi-resolution cache pack is never served as a file.
+        const cached = preview ? frame : isPack(data) ? null : data;
+        if (preview) {
+          headers['Content-Type'] = 'image/webp';
+          headers['X-Cover-Variant'] = String(cover);
+        }
+        if (req.method === 'GET') covers.record(preview ? 'small' : 'original');
+        if (cached) {
+          res.writeHead(200, { ...headers, 'Content-Length': cached.length });
+          return res.end(req.method === 'HEAD' ? undefined : cached);
+        }
+      }
+    }
     let start = 0, end = stat.size - 1, status = 200;
     if (range && media) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -172,10 +244,10 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
   const handleRequest = async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https: http: data: blob:; media-src 'self' https: http: blob:; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     try {
       res.setHeader('X-Request-ID', randomUUID());
-      if (!allowedHost(req.headers.host, listenConfig.allowLan, { enableIpv6: listenConfig.enableIpv6 })) return json(res, 403, { error: '访问地址未获允许，请使用本机地址或后台显示的局域网地址。' });
+      if (!allowedHost(req.headers.host, listenConfig.allowLan, { enableIpv6: listenConfig.enableIpv6, localAddress: req.socket.localAddress })) return json(res, 403, { error: '访问地址未获允许，请使用本机地址或后台显示的局域网地址。' });
       if (closing) return json(res, 503, { error: '网站正在关闭。' });
       const url = new URL(req.url, `http://${req.headers.host}`);
       const pathname = decodeURIComponent(url.pathname);
@@ -228,6 +300,12 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         const personal = /\/favorite$|\/progress$/.test(pathname) || pathname === '/api/auth/password' || pathname === '/api/auth/logout';
         const requiresAdmin = pathname.startsWith('/api/admin/') || pathname === '/api/sources' || pathname.startsWith('/api/sources/') || pathname === '/api/sync' || /\/(match|enrich|file|genres|facts)$/.test(pathname) || pathname === '/api/movies/genres/batch' || pathname === '/api/openapi.json';
         if (requiresAdmin && actor.user.role !== 'admin') return json(res, 403, { error: '此操作需要管理员权限。' });
+        const imageAction = req.method === 'GET' && pathname === '/api/admin/image-sync' ? 'info'
+          : req.method === 'POST' && pathname.match(/^\/api\/admin\/image-sync\/(plan|file|commit)$/)?.[1];
+        if (imageAction) {
+          if (actor.token && actor.token.scope !== 'write') return json(res,403,{error:'同步图片需要 write 令牌。'});
+          return json(res,200,await syncImages(imageAction,req,url,body,actor));
+        }
         if (actor.token) {
           const allowedRead = actor.token.scope === 'classify'
             ? req.method === 'GET' && ['/api/library', '/api/job', '/api/openapi.json'].includes(pathname)
@@ -244,7 +322,9 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
       if (requestedMovie && user?.role !== 'admin' && pathname !== '/api/movies/genres/batch'
           && !canViewMovie(user, findMovie(requestedMovie[1]), state.libraries)) return json(res, 404, { error: '影片不存在或无权访问。' });
       if (req.method === 'POST' && pathname === '/api/auth/logout') { auth.logout(req, res); auth.audit(user, 'auth.logout'); await store.save(); return json(res, 200, { ok: true }); }
-      if (req.method === 'POST' && pathname === '/api/auth/heartbeat') return json(res, 200, { ok: true });
+      if (req.method === 'POST' && pathname === '/api/auth/heartbeat') return json(res, 200, {
+        ok: true, updates: user.role === 'admin' && actor.session ? updates.snapshot() : undefined
+      });
       if (req.method === 'POST' && pathname === '/api/auth/password') {
         const input = await body(req); if (!await verifyPassword(input.currentPassword, user.passwordHash)) throw new Error('当前密码不正确。');
         user.passwordHash = await hashPassword(input.password); user.authVersion++; auth.logout(req, res); auth.audit(user, 'auth.password'); await store.save(); return json(res, 200, { ok: true });
@@ -280,14 +360,36 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         if (!auth.revokeSession(revokeSession[1])) return json(res, 404, { error: '登录设备不存在或已退出。' });
         auth.audit(user, 'session.revoke', 'ok', revokeSession[1]); await store.save(); return json(res, 200, { ok: true });
       }
-      const networkInfo = () => {
+      const networkInfo = async () => {
         const running = { port: server.address()?.port || listenConfig.port, allowLan: listenConfig.allowLan, allowLanTokens: lanTokensEnabled, enableIpv6: ipv6Server.listening, enableDiscovery: listenConfig.enableDiscovery };
         const urls = accessUrls(running);
         const tokenUrls = lanTokensEnabled ? urls.filter(address => isPrivateLanAddress(new URL(address).hostname)) : [];
         return { saved: state.network, running, discovery: { status: discovery.status, error: discovery.error, port: discovery.port }, portOverride: !!portOverride, restartRequired: running.port !== state.network.port || running.allowLan !== state.network.allowLan || running.enableIpv6 !== state.network.enableIpv6 || running.enableDiscovery !== state.network.enableDiscovery,
-          urls, tokenUrls, canShutdown };
+          urls, tokenUrls, canShutdown, covers: await coverStats() };
       };
-      if (req.method === 'GET' && pathname === '/api/admin/network') return json(res, 200, networkInfo());
+      if (pathname === '/api/admin/updates') {
+        if (!actor.session || actor.token) return json(res, 403, { error: '仅限管理员网页登录。' });
+        if (req.method === 'GET') return json(res, 200, updates.snapshot());
+        if (req.method !== 'POST') return json(res, 405, { error: '请求方法不支持。' });
+        const input = await body(req);
+        if (input?.action === 'check') return json(res, 200, await updates.check());
+        if (input?.action !== 'configure' || typeof input.enabled !== 'boolean')
+          return json(res, 400, { error: '更新检查设置无效。' });
+        if (savingUpdates) return json(res, 409, { error: '正在保存更新设置，请稍后重试。' });
+        const previous = state.autoCheckUpdates;
+        savingUpdates = true;
+        try {
+          state.autoCheckUpdates = input.enabled;
+          auth.audit(user, 'updates.configure', input.enabled ? 'enabled' : 'disabled');
+          await store.save();
+          updates.setEnabled(input.enabled);
+        } catch (error) {
+          state.autoCheckUpdates = previous;
+          throw error;
+        } finally { savingUpdates = false; }
+        return json(res, 200, updates.snapshot());
+      }
+      if (req.method === 'GET' && pathname === '/api/admin/network') return json(res, 200, await networkInfo());
       if (pathname === '/api/admin/shutdown') {
         if (req.method !== 'POST') return json(res, 405, { error: '只能从管理员设置确认关闭。' });
         if (!actor.session || req.headers.origin !== url.origin || req.headers['sec-fetch-site'] === 'cross-site') {
@@ -342,7 +444,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
           state.network = previous;
           throw error;
         } finally { savingNetwork = false; }
-        const info = networkInfo();
+        const info = await networkInfo();
         return json(res, 200, { ...info, message: info.restartRequired
           ? '配置已保存。请在管理面板重启服务以应用监听或搜索设置；不会自动修改防火墙。'
           : '网络设置已保存并生效。' });
@@ -387,14 +489,23 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         token.revoked = true; auth.audit(user, 'token.revoke', 'ok', token.id); await store.save(); return json(res, 200, { ok: true });
       }
       if (req.method === 'GET' && pathname === '/api/openapi.json') return json(res, 200, { ...openapi, servers: [{ url: url.origin }] });
-      if (req.method === 'GET' && pathname === '/api/admin/diagnostics') return json(res, 200, { app: 'screen-room', version: '1.6.2', node: process.version, platform: process.platform, uptime: Math.round(process.uptime()),
+      if (req.method === 'GET' && pathname === '/api/admin/previews') return json(res,200,{covers:await coverStats()});
+      if (req.method === 'POST' && pathname === '/api/admin/previews') {
+        if (!actor.session || actor.token) return json(res,403,{error:'仅限管理员网页登录。'});
+        const input = await body(req);
+        if (input?.action === 'start') mirror.start(state.movies);
+        else if (input?.action === 'stop') mirror.stop();
+        else return json(res,400,{error:'操作无效。'});
+        return json(res,200,{covers:await coverStats()});
+      }
+      if (req.method === 'GET' && pathname === '/api/admin/diagnostics') return json(res, 200, { app: 'screen-room', version: openapi.info.version, covers: await coverStats(), node: process.version, platform: process.platform, uptime: Math.round(process.uptime()),
         users: state.users.length, sources: state.sources.length, movies: state.movies.length, job: { status: job.status, found: job.found, folders: job.folders }, updatedAt: state.updatedAt, externalCredentials: { tmdbConfigured: state.sources.some(s => s.provider === 'tmdb' && !!s.token) },
-        capabilities: ['nas-scan', 'nfo', 'range-streaming', 'tmdb-match', 'roles', 'scoped-debug-token', 'manual-genres', 'windows-external-player', 'unified-settings', 'full-site-theme', 'random-nine', 'ai-classification', 'metadata-facets', 'local-comments', 'random-page', 'duration-probe', 'actor-gallery', 'tv-episodes', 'release-date', 'ipv6-dual-stack', 'lan-discovery', 'mobile-playback-ticket'], transcoding: false });
+        capabilities: ['github-update-check', 'nas-scan', 'image-sync-v1', 'nfo', 'range-streaming', 'tmdb-match', 'roles', 'scoped-debug-token', 'manual-genres', 'windows-external-player', 'unified-settings', 'full-site-theme', 'random-nine', 'ai-classification', 'metadata-facets', 'local-comments', 'random-page', 'duration-probe', 'actor-gallery', 'tv-episodes', 'release-date', 'ipv6-dual-stack', 'lan-discovery', 'mobile-playback-ticket'], transcoding: false });
       if (req.method === 'GET' && pathname === '/api/admin/audit') return json(res, 200, { events: state.audit.slice(-100).reverse() });
       if (actor && req.method !== 'GET' && req.method !== 'HEAD' && !/\/(progress|favorite)$/.test(pathname)) auth.audit(user, `api.${req.method.toLowerCase()}`, 'requested', pathname.replace(/[^/]+$/, ':id'));
       if (req.method === 'GET' && pathname === '/api/library') {
         const visible = getMovies().filter(movieAccess(user, state.libraries)), ids = new Set(visible.map(m => m.id));
-        return json(res, 200, { movies: visible.map(m => actor.token ? toolMovie(m) : exposedMovie(m, profile.favorites)),
+        return await libraryJson(req, res, { movies: visible.map(m => actor.token ? toolMovie(m) : exposedMovie(m, profile.favorites)),
           libraries: visibleLibraries(user, state.libraries).map(l => ({ ...l, count: visible.filter(m => l.sourceIds.includes(m.sourceId)).length })),
           unassignedSourceIds: user.role === 'admin' && !actor.token ? state.sources.filter(s => !state.libraries.some(l => l.sourceIds.includes(s.id))).map(s => s.id) : undefined,
           sources: state.sources.filter(s => canViewSource(user, s, state.libraries)).map(s => user.role === 'admin' && !actor.token ? safeSource(s) : { id: s.id, type: s.type, name: s.name, count: visible.filter(m => m.sourceId === s.id).length }),
@@ -554,6 +665,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
           const portraitNames = [...new Set([...names(movie.cast || ''), ...Object.keys(actorPhotos)])];
           movie.actors = portraitNames.map(name => ({ name, photo: actorPhotos[name] || '' }));
         }
+        imageIndex.invalidate();
         auth.audit(user, 'movie.facts', 'ok', movie.id); await store.save(); return json(res, 200, exposedMovie(movie, profile.favorites));
       }
       const originalFile = pathname.match(/^\/api\/movies\/([^/]+)\/file$/);
@@ -646,20 +758,42 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         applyManualFacts(movie);
         if (detail.poster_path) movie.poster = `https://image.tmdb.org/t/p/w500${detail.poster_path}`;
         if (detail.backdrop_path) movie.backdrop = `https://image.tmdb.org/t/p/w1280${detail.backdrop_path}`;
+        imageIndex.invalidate();
         movie.tmdbId = detail.id; await store.save(); return json(res, 200, exposedMovie(movie, profile.favorites));
+      }
+      if (req.method === 'POST' && pathname === '/api/cover-plan') {
+        const input = await body(req);
+        return json(res, 200, await coverPlan(input, actor, state, coversDir, covers));
+      }
+      const coverMode = url.searchParams.get('thumb') === 'card' && url.searchParams.get('fmt') === 'webp'
+        ? cardWidth(url.searchParams.get('w')) : 'full';
+      const mirrored = pathname.match(/^\/media\/([^/]+)\/mirror$/);
+      if (mirrored && ['GET','HEAD'].includes(req.method)) {
+        const movie = findMovie(mirrored[1]);
+        const item = mirrorInfo(movie);
+        const denied = () => json(res,404,{error:'封面不存在或无权访问。'});
+        if (!item || !canViewMovie(user,movie,state.libraries) || url.searchParams.get('v') !== item.version) return denied();
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close',cancel);
+        const saved = await mirror.ensure(item,{signal:controller.signal});
+        res.off('close',cancel);
+        if (res.destroyed) return;
+        const current = findMovie(mirrored[1]);
+        if (mirrorInfo(current)?.version !== item.version || !canViewMovie(auth.actor(req)?.user,current,state.libraries)) return denied();
+        if (!saved) return json(res,503,{error:'暂未能保存外链封面，尝试浏览器直连。'});
+        return await sendFile(req,res,saved.file,true,coverMode,true);
       }
       const cachedCover = pathname.match(/^\/media\/covers\/([A-Za-z0-9_-]+)\.(jpg|jpeg|png|webp)$/i);
       if (['GET', 'HEAD'].includes(req.method) && cachedCover) {
-        if (user.role !== 'admin' && !getMovies().some(m => canViewMovie(user, m, state.libraries) && referencesImage(m, pathname, actorPortraitLookup))) return json(res, 404, { error: '封面不存在或无权访问。' });
+        if (!imageIndex.allows(user, state.libraries, getMovies(), actorPortraitLookup, pathname)) return json(res, 404, { error: '封面不存在或无权访问。' });
         const file = path.join(coversDir, `${cachedCover[1]}.${cachedCover[2].toLowerCase()}`);
-        if (!existsSync(file)) return json(res, 404, { error: '封面不存在。' });
-        return await sendFile(req, res, await fs.realpath(file), true);
+        return await sendFile(req, res, file, true, coverMode);
       }
       const cachedAvatar = pathname.match(/^\/media\/actors\/([A-Za-z0-9_-]+)\.(jpg|jpeg|png|webp)$/i);
       if (['GET', 'HEAD'].includes(req.method) && cachedAvatar) {
-        if (user.role !== 'admin' && !getMovies().some(m => canViewMovie(user, m, state.libraries) && referencesImage(m, pathname, actorPortraitLookup))) return json(res, 404, { error: '头像不存在或无权访问。' });
+        if (!imageIndex.allows(user, state.libraries, getMovies(), actorPortraitLookup, pathname)) return json(res, 404, { error: '头像不存在或无权访问。' });
         const file = path.join(actorsDir, `${cachedAvatar[1]}.${cachedAvatar[2].toLowerCase()}`);
-        if (!existsSync(file)) return json(res, 404, { error: '头像不存在。' });
         return await sendFile(req, res, await fs.realpath(file), true);
       }
       const media = pathname.match(/^\/media\/([^/]+)\/(poster|backdrop|video|actor)$/);
@@ -673,7 +807,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         if (!filename) return json(res, 404, { error: '文件不存在。' });
         const actual = await fs.realpath(filename);
         if (!within(movie.rootPath, actual)) return json(res, 403, { error: '文件超出已授权片库。' });
-        return await sendFile(req, res, actual, true);
+        return await sendFile(req, res, actual, true, media[2] === 'poster' ? coverMode : media[2] === 'backdrop' ? 'full' : null);
       }
       if (pathname.startsWith('/api/') || !['GET', 'HEAD'].includes(req.method)) return json(res, 404, { error: '接口不存在。' });
       const target = path.resolve(PUBLIC, `.${['/', '/random', '/random/', '/admin', '/admin/'].includes(pathname) ? '/index.html' : pathname}`);
@@ -694,7 +828,13 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     void task.then(() => requests.delete(task), error => { requests.delete(task); res.destroy(error); });
   }
   const server = http.createServer(requestHandler), ipv6Server = http.createServer(requestHandler);
-  const clearAuthTimer = () => { if (!server.listening && !ipv6Server.listening) clearTimeout(authSaveTimer); };
+  server.on('listening', () => covers.scheduleWarm(state.movies, coversDir));
+  // Both ScreenRoom.exe (desktop-server.mjs) and the CLI use this listener.
+  // Let the launcher finish its local health check before making an external request.
+  server.once('listening', () => updates.start(5000));
+  const clearAuthTimer = () => {
+    if (!server.listening && !ipv6Server.listening) { clearTimeout(authSaveTimer); updates.close(); void mirror.close(); covers.close(); }
+  };
   server.on('close', clearAuthTimer); ipv6Server.on('close', clearAuthTimer);
   async function flush() {
     if (authSaveTimer) {
@@ -705,16 +845,18 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
   }
   function shutdown() {
     closing = true;
+    updates.close();
     return shutdownTask ??= (async () => {
-      const results = await Promise.allSettled([discovery.close(), closeListeners({ server, ipv6Server })]);
+      const results = await Promise.allSettled([discovery.close(), closeListeners({ server, ipv6Server }), mirror.close()]);
       await Promise.allSettled(requests);
       await syncTask;
+      await covers.close();
       await flush();
       const failed = results.find(result => result.status === 'rejected');
       if (failed) throw failed.reason;
     })();
   }
-  return { server, ipv6Server, store, listenConfig, discovery, flush, shutdown, getJob: () => relocating ? { status: 'running' } : job };
+  return { server, ipv6Server, store, listenConfig, discovery, updates, flush, shutdown, getJob: () => relocating ? { status: 'running' } : job };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

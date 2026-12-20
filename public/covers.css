@@ -52,3 +52,12 @@
   .related-poster .poster-fallback svg { width: 14px; height: 14px; }
   .random-card .random-copy { padding: 6px 0 2px; }
 }
+
+/* The tiny authorized preview stays in place until the proper resolution loads. */
+img.cover-pending:not([src]) { opacity: 0; }
+.poster-button img.cover-tiny, .random-poster img.cover-tiny {
+  filter: blur(5px); transform: scale(1.08);
+}
+@media (prefers-reduced-motion: reduce) {
+  .poster-button img[data-card-id], .random-poster img[data-card-id] { transition: none; }
+}

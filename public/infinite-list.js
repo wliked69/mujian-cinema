@@ -1,5 +1,5 @@
 // The API already returns the visible library. Only build cards as they come into view.
-export function createInfiniteList({ container, tail, more, batchSize, unit, renderItem, prepare, margin }) {
+export function createInfiniteList({ container, tail, more, batchSize, unit, renderItem, prepare, margin, scrollMargin = margin }) {
   let items = [], shown = 0, key, observer;
   const Observer = globalThis.IntersectionObserver;
 
@@ -8,8 +8,9 @@ export function createInfiniteList({ container, tail, more, batchSize, unit, ren
     observer = null;
     const batch = items.slice(shown, shown + count);
     const template = container.ownerDocument.createElement('template');
-    template.innerHTML = batch.map(renderItem).join('');
-    prepare?.(template.content);
+    // Only the true first cards should have high fetch priority, not the first cards of every batch.
+    template.innerHTML = batch.map((item, i) => renderItem(item, shown + i)).join('');
+    prepare?.(template.content, replace);
     if (replace) container.replaceChildren(template.content);
     else container.append(template.content);
     shown += batch.length;
@@ -24,7 +25,7 @@ export function createInfiniteList({ container, tail, more, batchSize, unit, ren
     // notifications from previous batches or from a different filter/library.
     const next = new Observer(entries => {
       if (observer === next && entries[entries.length - 1].isIntersecting) append();
-    }, { rootMargin: margin, scrollMargin: margin });
+    }, { rootMargin: margin, scrollMargin });
     observer = next;
     observer.observe(tail);
   }

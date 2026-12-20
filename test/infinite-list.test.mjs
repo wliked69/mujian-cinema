@@ -17,7 +17,7 @@ function fixture(t, batchSize = 48, supported = true) {
     else globalThis.IntersectionObserver = previous;
   });
   const tail = {}, more = { addEventListener(name, handler) { this[name] = handler; } };
-  const batches = [];
+  const batches = [], starts = [], indices = [];
   const container = {
     ownerDocument: {
       createElement(tag) {
@@ -30,15 +30,16 @@ function fixture(t, batchSize = 48, supported = true) {
   };
   const list = createInfiniteList({
     container, tail, more, batchSize, unit: '项', margin: '100px',
-    renderItem: item => item + ',', prepare: cards => batches.push(cards.length),
+    renderItem(item, index) { indices.push(index); return item + ','; },
+    prepare(cards, replace) { starts.push(replace); batches.push(cards.length); },
   });
-  return { list, container, tail, more, batches, latest: () => observers.at(-1) };
+  return { list, container, tail, more, batches, starts, indices, latest: () => observers.at(-1) };
 }
 
 const rows = (count, prefix = 'm') => Array.from({ length: count }, (_, i) => prefix + i);
 
 test('影片按 48 部追加，只初始化新增卡片，抵达末尾停止且无重复', t => {
-  const { list, container, tail, more, batches, latest } = fixture(t);
+  const { list, container, tail, more, batches, starts, indices, latest } = fixture(t);
   const movies = rows(119);
   list.render(movies, 'all');
   const first = latest();
@@ -56,6 +57,8 @@ test('影片按 48 部追加，只初始化新增卡片，抵达末尾停止且�
   latest().intersect();
   assert.equal(latest().disconnected, true);
   assert.deepEqual(batches, [48, 48, 23]);
+  assert.deepEqual(starts, [true, false, false]);
+  assert.deepEqual(indices, movies.map((_, i) => i));
   assert.deepEqual(container.cards, movies);
   assert.equal(tail.textContent, '已显示全部 119 项');
 });
