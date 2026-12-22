@@ -1,3 +1,4 @@
+import { setupAutoImport } from './auto-import.js?v=1.9.1';
 import { setupUpdates } from './updates.js?v=1.9.0';
 import { setupTokenPanel } from './token-copy.js';
 import { setupBrowseNavigation } from './browse-navigation.js';
@@ -98,6 +99,7 @@ let activeSettingsPanel = 'playback', randomSelection = [], randomFingerprint = 
 let actorDirectory = [];
 const isAdmin = () => currentUser?.role === 'admin';
 const updatePanel = setupUpdates({ api, isAdmin, toast });
+const autoPanel = setupAutoImport({ api, isAdmin, toast, onUpdate: refreshImportedMovies });
 const effectivePreferences = () => ({
   playback: 'browser', player: 'default', ...library.preferences,
   ...loadDeviceAppearance(currentUser?.id, library.preferences),
@@ -165,7 +167,7 @@ async function load() {
       if (isAdmin()) await openPreferences('sources');
       else { history.replaceState(null, '', '/'); applyPageRoute(true); toast('请使用管理员账号进入后台'); }
     }
-    if (isAdmin() && library.job?.status === 'running') pollJob();
+    if (isAdmin() && !library.job?.automatic && library.job?.status === 'running') pollJob();
   } catch (error) { $('#fatal-error').hidden = false; toast(error.message); }
 }
 function genres() {
@@ -199,7 +201,7 @@ function render() {
   actorDirectory = actorIndex(visibleMovies());
   updateConnectionButtons(); renderSources(); applyPageRoute(); renderActors();
   $('#connect-banner').hidden = library.sources.length > 0 || !isAdmin();
-  $('#sync-button').classList.toggle('spin', library.job?.status === 'running');
+  $('#sync-button').classList.toggle('spin', !library.job?.automatic && library.job?.status === 'running');
 }
 function filteredMovies() {
   const search = $('#search').value.trim().toLocaleLowerCase();
@@ -327,6 +329,7 @@ async function openSettings(tab = 'nas') { if (!isAdmin() && tab !== 'guide') { 
 function selectTab(tab) {
   $$('.settings-tabs [data-tab]').forEach(el => { const active = el.dataset.tab === tab; el.classList.toggle('active', active); el.setAttribute('aria-selected', active); el.tabIndex = active ? 0 : -1; });
   ['nas', 'api'].forEach(key => { $(`#panel-${key}`).hidden = key !== tab; });
+  if (tab === 'nas') void autoPanel.refresh();
 }
 $('.settings-tabs').addEventListener('keydown', event => { if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const tabs = $$('[data-tab]'); let i = tabs.findIndex(t => t.getAttribute('aria-selected') === 'true'); i = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; selectTab(tabs[i].dataset.tab); tabs[i].focus(); });
 function renderSources() {
@@ -579,6 +582,7 @@ document.addEventListener('keydown', event => { if (event.key === '/' && !['INPU
 for (const dialog of $$('dialog')) dialog.addEventListener('click', event => { if (event.target !== dialog) return; const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); });
 function showAuth(setup) {
   updatePanel.reset();
+  autoPanel.reset();
   tokenPanel.clear();
   browseNavigation.discard();
   coverLookahead.reset();
@@ -725,9 +729,26 @@ document.addEventListener('click', async event => {
   if (el.dataset.editUser) { const u = adminUsers.find(u => u.id === el.dataset.editUser); if (!u) return; const f = $('#user-form'); f.elements.id.value = u.id; f.elements.username.value = u.username; f.elements.username.disabled = true; f.elements.displayName.value = u.displayName; f.elements.role.value = u.role; f.elements.enabled.value = String(u.enabled); f.elements.password.value = ''; f.elements.password.required = false; $('#user-form-title').textContent = `编辑用户：${u.displayName}`; $('#user-password-label').textContent = '重置密码（留空则不修改）'; $('#cancel-user-edit').hidden = false; paintUserAccess(u.libraryAccess); f.elements.displayName.focus(); }
   if (el.dataset.revokeToken) { try { await api(`/api/admin/tokens/${el.dataset.revokeToken}`, {}, 'DELETE'); tokenPanel.revoked(el.dataset.revokeToken); await refreshTokens(); toast('调试令牌已撤销'); } catch (error) { adminError(error); } }
 });
+let refreshingLibrary = false;
+async function refreshImportedMovies(updatedAt) {
+  const before = library, user = currentUser;
+  const safe = () => user && currentUser === user && library === before &&
+    !$('dialog[open]:not(#preferences-dialog)') && (!$('#preferences-dialog').open || !$('#settings-sources').hidden);
+  if (!updatedAt || updatedAt === before.updatedAt || refreshingLibrary || !safe()) return;
+  refreshingLibrary = true;
+  try {
+    const next = await api('/api/library');
+    if (safe() && next.updatedAt !== before.updatedAt) { library = next; render(); }
+  } catch { /* A later heartbeat will retry. */ }
+  finally { refreshingLibrary = false; }
+}
+
 function heartbeat() {
   if (currentUser && document.visibilityState === 'visible') {
-    api('/api/auth/heartbeat', {}).then(result => updatePanel.heartbeat(result.updates)).catch(() => {});
+    api('/api/auth/heartbeat', {}).then(result => {
+      updatePanel.heartbeat(result.updates);
+      void refreshImportedMovies(result.updatedAt);
+    }).catch(() => {});
   }
 }
 function startHeartbeat() {

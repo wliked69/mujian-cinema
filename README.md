@@ -8,11 +8,18 @@
 
 进入 [Releases 下载页](https://github.com/wliked69/mujian-cinema/releases/latest)，不要把页面自动生成的 Source code 当作预编译程序。
 
-- **Windows 服务端**：下载 `Mujian-Cinema-Server-1.9.0-Windows.zip`，完整解压后双击 `ScreenRoom.exe`。压缩包内附网页、服务端和管理面板，不包含用户资料或 Node 运行环境；缺少 Node 时由启动器联网准备。
+- **Windows 服务端**：下载 `Mujian-Cinema-Server-1.9.1-Windows.zip`，完整解压后双击 `ScreenRoom.exe`。压缩包内附网页、服务端和管理面板，不包含用户资料或 Node 运行环境；缺少 Node 时由启动器联网准备。
 - **Android 客户端**：下载 `Mujian-Cinema-Android-1.2.3-debug.apk`。Android 8.0+，需要连接自己的服务端。这是测试签名构建，并非应用商店正式版；尚未真机验证所有折叠状态与播放器。
-- **独立 AI 客户端**：运行 Codex 的电脑只需 Node.js 22+ 和 `Mujian-Cinema-AI-Client-1.9.0.zip`。服务端完整包也包含这套工具。
-- **已有 1.6.2 至 1.8.0 服务端**：可下载 `Mujian-Cinema-Server-1.6.2-to-1.9.0.zip`。先在管理面板备份网站资料，关闭面板与服务，再解压到 `ScreenRoom.exe` 所在目录，合并文件夹并覆盖同名文件。不要删除 `data/`。重新启动并刷新网页。
+- **独立 AI 客户端**：运行 Codex 的电脑只需 Node.js 22+ 和 `Mujian-Cinema-AI-Client-1.9.1.zip`。服务端完整包也包含这套工具。
+- **已有 1.6.2 至 1.8.0 服务端**：可下载 `Mujian-Cinema-Server-1.6.2-to-1.9.1.zip`。先在管理面板备份网站资料，关闭面板与服务，再解压到 `ScreenRoom.exe` 所在目录，合并文件夹并覆盖同名文件。不要删除 `data/`。重新启动并刷新网页。
 - `SHA256SUMS.txt` 提供附件校验值。Windows 程序由本项目源码构建，未附商业代码签名。
+
+## v1.9.1 · 新视频自动入库
+
+- 已装 v1.9.0：管理员在 **设置 → 服务与网络 → 网站更新** 点「立即检查」，看到 v1.9.1 后点「立即更新」。
+- 安装后，在 **设置 → 片库来源 → NAS / 本地文件夹** 开启「新视频自动入库」。默认关闭，开启后默认每 5 分钟检查所有已保存的本地和 NAS 来源，不用一直开着浏览器。
+- 新文件大小和修改时间连续两次不变才入库。只追加新片和新集，不清理失联文件、不调用外部补全工具。改名、移除和更新已有影片请手动扫描，[详见使用说明](docs/LOCAL-GUIDE.md#接入-nas)。
+- 修复本地影片重扫时因缺少 NFO 类别而丢失已写入类别的问题，保留手动类别和主动清空的选择。
 
 ## v1.9.0 · 管理员一键更新
 

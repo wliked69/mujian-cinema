@@ -21,3 +21,18 @@ test('手动类别允许清空且重扫不回填；相同文件夹不构成相�
   const preview=genrePlan([movie],[{id:'a',genres:[],expectedGenres:['收藏']}]);assert.deepEqual(preview[0].change.after,[]);assert.equal(preview[0].change.manual,true);assert.deepEqual(movie.genres,['收藏']);
   setGenres(scanned,{reset:true});assert.deepEqual(scanned.genres,['剧情']);assert.equal(scanned.folderCategory,'家庭影院');
 });
+
+test('补全类别只在相同本地影片缺失元数据时保留，不覆盖新 NFO 或串到新剧集', () => {
+  const previous = { id:'a', kind:'local', metadataGenres:['剧情'], manualFacts:{}, folderCategory:'归档' };
+  const merged = fields => {
+    const film = { id:'a', kind:'local', metadataGenres:[], ...fields };
+    preserveGenres(film, previous);
+    return film;
+  };
+  assert.deepEqual(merged({}).genres, ['剧情']);
+  assert.deepEqual(merged({ metadataGenres:['纪录片'] }).genres, ['纪录片']);
+  assert.deepEqual(merged({ id:'group' }).genres, []);
+  assert.deepEqual(merged({ kind:'api', genres:[] }).genres, []);
+  delete previous.manualFacts;
+  assert.deepEqual(merged({}).genres, []);
+});

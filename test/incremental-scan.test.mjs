@@ -156,3 +156,56 @@ test('服务从磁盘重载缓存，普通扫描和全量重扫均保留自定�
     }
   } finally { await app.shutdown(); }
 });
+
+test('补全写入的类别在重建扫描缓存时不丢失，手动清空和恢复自动类别仍有效', async t => {
+  const { source, root, dataDir, scan } = await fixture(t);
+  const file = path.join(root, '影片.mp4');
+  await fs.writeFile(file, 'one');
+  const { movies } = await scan();
+  const id = movies[0].id;
+  const app = await createApp({ dataDir, updateFetcher: async () => new Response(null, { status: 404 }) });
+  Object.assign(app.store.state, { sources: [source], movies, useDemo: false });
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  let cookie = '';
+  const post = (url, body) => fetch('http://127.0.0.1:' + app.server.address().port + url, {
+    method:'POST', headers:{ 'Content-Type':'application/json', 'X-Cinema-Client':'local', cookie },
+    body:JSON.stringify(body)
+  });
+  const edit = async (field, data) => {
+    const res = await post('/api/movies/' + id + '/' + field, data);
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const rescan = async fullScan => {
+    assert.equal((await post('/api/sync', { sourceId:source.id, fullScan })).status, 202);
+    for (let i=0; i<300 && app.getJob().status==='running'; i++) await new Promise(r=>setTimeout(r,25));
+    assert.equal(app.getJob().status,'done');
+    return app.store.state.movies.find(m=>m.id===id);
+  };
+  try {
+    const created = await post('/api/auth/setup', { username:'local-test', password:randomUUID() });
+    cookie = created.headers.get('set-cookie').split(';')[0];
+    const metadataGenres = ['科幻','冒险'];
+    const saved = await edit('facts', { metadataGenres, studios:['片商'], cast:'演员' });
+    assert.deepEqual(saved.genres, metadataGenres);
+    await fs.writeFile(file,'changed video length');
+    for (const fullScan of [false,true]) {
+      const result = await rescan(fullScan);
+      assert.deepEqual(result.genres,metadataGenres);
+      assert.deepEqual(result.autoGenres,metadataGenres);
+      assert.deepEqual(result.metadataGenres,metadataGenres);
+      assert.equal(result.manualGenres,undefined);
+      assert.equal(result.cast,'演员');
+    }
+    await edit('genres',{genres:[]});
+    assert.deepEqual((await edit('facts',{metadataGenres:['剧情']})).genres,[]);
+    assert.deepEqual((await edit('genres',{reset:true})).genres,['剧情']);
+    await edit('genres',{genres:['收藏']});
+    await edit('facts',{metadataGenres:['动画']});
+    assert.deepEqual((await rescan(true)).genres,['收藏']);
+    assert.deepEqual((await edit('genres',{reset:true})).genres,['动画']);
+    await edit('facts',{metadataGenres:[]});
+    assert.deepEqual((await rescan(true)).genres,[]);
+  } finally { await app.shutdown(); }
+});

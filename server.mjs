@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readPackage } from './lib/update-package.mjs';
+import { createAutoImport } from './lib/auto-import.mjs';
 import { createStore } from './lib/store.mjs';
 import { clean, names, publicMovie, toolMovie, webUrl, actorProfiles, releaseDate } from './lib/catalog.mjs';
 import { scanDirectory, within } from './lib/scanner.mjs';
@@ -113,6 +114,11 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
   let lastPlayerLaunch = 0;
   const demo = JSON.parse(await fs.readFile(path.join(HERE, 'demo.json'), 'utf8'));
   let job = { status: 'idle', found: 0, folders: 0, warnings: [], message: '' };
+  const autoImport = createAutoImport({
+    store, setJob: value => { job = value; },
+    busy: () => closing || activating() || downloading || relocating || backingUp || savingNetwork ||
+      savingUpdates || portraitBusy || mirror.running || writes > 0 || job.status === 'running',
+  });
   const getMovies = () => state.useDemo !== false && !state.movies.length ? demo : state.movies;
   const findMovie = id => getMovies().find(m => m.id === id);
   const json = (res, code, value) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); };
@@ -370,7 +376,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
           && !canViewMovie(user, findMovie(requestedMovie[1]), state.libraries)) return json(res, 404, { error: '影片不存在或无权访问。' });
       if (req.method === 'POST' && pathname === '/api/auth/logout') { auth.logout(req, res); auth.audit(user, 'auth.logout'); await store.save(); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && pathname === '/api/auth/heartbeat') return json(res, 200, {
-        ok: true, updates: user.role === 'admin' && actor.session ? updateStatus() : undefined
+        ok: true, updatedAt: state.updatedAt, updates: user.role === 'admin' && actor.session ? updateStatus() : undefined
       });
       if (req.method === 'POST' && pathname === '/api/auth/password') {
         const input = await body(req); if (!await verifyPassword(input.currentPassword, user.passwordHash)) throw new Error('当前密码不正确。');
@@ -414,6 +420,17 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         return { saved: state.network, running, discovery: { status: discovery.status, error: discovery.error, port: discovery.port }, portOverride: !!portOverride, restartRequired: running.port !== state.network.port || running.allowLan !== state.network.allowLan || running.enableIpv6 !== state.network.enableIpv6 || running.enableDiscovery !== state.network.enableDiscovery,
           urls, tokenUrls, canShutdown, covers: await coverStats() };
       };
+      if (pathname === '/api/admin/auto-import') {
+        if (!actor.session || actor.token) return json(res, 403, { error: '仅限管理员网页登录。' });
+        if (req.method === 'GET') return json(res, 200, autoImport.snapshot());
+        if (req.method !== 'POST') return json(res, 405, { error: '请求方法不支持。' });
+        const input = await body(req);
+        if (downloading || closing) return json(res, 409, { error: '网站正在更新或关闭，请稍后重试。' });
+        const settings = await autoImport.configure(input);
+        auth.audit(user, 'auto-import.configure', settings.enabled ? settings.intervalMinutes + ' min' : 'disabled');
+        scheduleAuthSave();
+        return json(res, 200, settings);
+      }
       if (pathname === '/api/admin/updates') {
         if (!actor.session || actor.token) return json(res, 403, { error: '仅限管理员网页登录。' });
         if (req.method === 'GET') return json(res, 200, updateStatus());
@@ -731,7 +748,8 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
         movie.manualFacts = { ...movie.manualFacts, ...restFacts }; applyManualFacts(movie);
         if (metadataGenres) {
           movie.metadataGenres = [...metadataGenres];
-          if (!Array.isArray(movie.manualGenres)) { movie.autoGenres = [...metadataGenres]; movie.genres = [...metadataGenres]; }
+          movie.autoGenres = [...metadataGenres];
+          if (!Array.isArray(movie.manualGenres)) movie.genres = [...metadataGenres];
         }
         if (actorPhotos) {
           const portraitNames = [...new Set([...names(movie.cast || ''), ...Object.keys(actorPhotos)])];
@@ -905,9 +923,9 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
   server.on('listening', () => covers.scheduleWarm(state.movies, coversDir));
   // Both ScreenRoom.exe (desktop-server.mjs) and the CLI use this listener.
   // Let the launcher finish its local health check before making an external request.
-  server.once('listening', () => updates.start(5000));
+  server.once('listening', () => { updates.start(5000); autoImport.start(); });
   const clearAuthTimer = () => {
-    if (!server.listening && !ipv6Server.listening) { clearTimeout(authSaveTimer); updates.close(); void mirror.close(); covers.close(); }
+    if (!server.listening && !ipv6Server.listening) { clearTimeout(authSaveTimer); updates.close(); void autoImport.close(); void mirror.close(); covers.close(); }
   };
   server.on('close', clearAuthTimer); ipv6Server.on('close', clearAuthTimer);
   async function flush() {
@@ -922,7 +940,7 @@ export async function createApp({ dataDir = path.join(HERE, 'data'), fetcher = f
     downloading?.abort();
     updates.close();
     return shutdownTask ??= (async () => {
-      const results = await Promise.allSettled([discovery.close(), closeListeners({ server, ipv6Server }), mirror.close()]);
+      const results = await Promise.allSettled([autoImport.close(), discovery.close(), closeListeners({ server, ipv6Server }), mirror.close()]);
       await Promise.allSettled(requests);
       await syncTask;
       await covers.close();
